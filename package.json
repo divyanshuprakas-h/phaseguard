@@ -1,0 +1,41 @@
+{
+  "name": "phaseguard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PhaseGuard — Autonomous AI-Powered BEC & Vendor Impersonation Defense System",
+  "scripts": {
+    "dev": "next dev --turbopack",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@hugeicons/core-free-icons": "^4.4.0",
+    "@hugeicons/react": "^1.1.10",
+    "@neondatabase/serverless": "^1.0.0",
+    "clsx": "^2.1.1",
+    "gsap": "^3.15.1",
+    "imapflow": "^1.0.171",
+    "lucide-react": "^0.511.0",
+    "mailparser": "^3.7.2",
+    "motion": "^12.43.0",
+    "next": "^15.3.3",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwind-merge": "^3.3.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.7",
+    "@types/mailparser": "^3.4.6",
+    "@types/node": "^22.15.21",
+    "@types/react": "^19.1.5",
+    "@types/react-dom": "^19.1.5",
+    "eslint": "^9.27.0",
+    "eslint-config-next": "^15.3.3",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3"
+  }
+}
