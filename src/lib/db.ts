@@ -161,3 +161,166 @@ export async function listEmails(filters?: {
   }
 
   const whereClause =
+    conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  const limit = Math.min(Math.max(filters?.limit ?? 100, 1), 250);
+  params.push(limit);
+
+  const rows = await queryRows(
+    `SELECT * FROM emails ${whereClause} ORDER BY received_at DESC LIMIT $${params.length}`,
+    params
+  );
+  return rows.map(mapEmail);
+}
+
+export async function getEmailById(id: string): Promise<EmailRecord | null> {
+  const rows = await queryRows(`SELECT * FROM emails WHERE id = $1 LIMIT 1`, [
+    id,
+  ]);
+  return rows[0] ? mapEmail(rows[0]) : null;
+}
+
+export async function findDuplicateEmail(
+  messageId: string,
+  contentHash: string
+): Promise<EmailRecord | null> {
+  const rows = await queryRows(
+    `SELECT * FROM emails WHERE message_id = $1 OR content_hash = $2 ORDER BY created_at DESC LIMIT 1`,
+    [messageId, contentHash]
+  );
+  return rows[0] ? mapEmail(rows[0]) : null;
+}
+
+export async function getOverviewMetrics(): Promise<OverviewMetrics> {
+  const [agg] = await queryRows<{
+    total_emails: string;
+    verified_emails: string;
+    suspicious_emails: string;
+    quarantined_emails: string;
+    pending_approvals: string;
+    avg_processing_time_ms: string | null;
+    labeled_count: string;
+    correct_count: string;
+    fp_denominator: string;
+    fp_numerator: string;
+  }>(`
+    SELECT
+      COUNT(*)::text AS total_emails,
+      COUNT(*) FILTER (WHERE final_decision = 'verified')::text AS verified_emails,
+      COUNT(*) FILTER (WHERE final_decision = 'suspicious')::text AS suspicious_emails,
+      COUNT(*) FILTER (WHERE final_decision = 'quarantined')::text AS quarantined_emails,
+      COUNT(*) FILTER (WHERE final_decision = 'pending_review' OR human_review_status = 'pending')::text AS pending_approvals,
+      ROUND(AVG(processing_time_ms))::text AS avg_processing_time_ms,
+      COUNT(*) FILTER (WHERE ground_truth_label IS NOT NULL AND final_decision != 'pending_review')::text AS labeled_count,
+      COUNT(*) FILTER (
+        WHERE (ground_truth_label = 'threat' AND final_decision IN ('quarantined', 'suspicious'))
+           OR (ground_truth_label = 'legitimate' AND final_decision = 'verified')
+      )::text AS correct_count,
+      COUNT(*) FILTER (WHERE ground_truth_label = 'legitimate' AND final_decision != 'pending_review')::text AS fp_denominator,
+      COUNT(*) FILTER (WHERE ground_truth_label = 'legitimate' AND final_decision IN ('quarantined', 'suspicious'))::text AS fp_numerator
+    FROM emails
+  `);
+
+  const total = Number(agg?.total_emails ?? 0);
+  const labeled = Number(agg?.labeled_count ?? 0);
+  const correct = Number(agg?.correct_count ?? 0);
+  const fpDenom = Number(agg?.fp_denominator ?? 0);
+  const fpNum = Number(agg?.fp_numerator ?? 0);
+
+  return {
+    total_emails: total,
+    verified_emails: Number(agg?.verified_emails ?? 0),
+    suspicious_emails: Number(agg?.suspicious_emails ?? 0),
+    quarantined_emails: Number(agg?.quarantined_emails ?? 0),
+    pending_approvals: Number(agg?.pending_approvals ?? 0),
+    detection_accuracy:
+      labeled > 0 ? Number(((correct / labeled) * 100).toFixed(1)) : 100,
+    false_positive_rate:
+      fpDenom > 0 ? Number(((fpNum / fpDenom) * 100).toFixed(1)) : 0,
+    avg_processing_time_ms: Number(agg?.avg_processing_time_ms ?? 0),
+    labeled_sample_count: labeled,
+  };
+}
+
+export async function insertAuditLog(
+  emailId: string | null,
+  actor: string,
+  action: string,
+  details: Record<string, unknown>
+): Promise<void> {
+  await queryRows(
+    `INSERT INTO audit_logs (email_id, actor, action, details) VALUES ($1, $2, $3, $4::jsonb)`,
+    [emailId, actor, action, JSON.stringify(details)]
+  );
+}
+
+export async function listAuditLogs(emailId?: string, limit = 40) {
+  if (emailId) {
+    return queryRows(
+      `SELECT * FROM audit_logs WHERE email_id = $1 ORDER BY created_at DESC LIMIT $2`,
+      [emailId, limit]
+    );
+  }
+  return queryRows(
+    `SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT $1`,
+    [limit]
+  );
+}
+
+export async function getIntegrationConfig(): Promise<IntegrationConfig> {
+  const rows = await queryRows<{ key: string; value: Record<string, unknown> }>(
+    `SELECT key, value FROM integration_settings WHERE key = 'runtime_config' LIMIT 1`
+  );
+  const stored = rows[0]?.value ?? {};
+
+  return {
+    slack_webhook_url: String(
+      stored.slack_webhook_url ?? process.env.SLACK_WEBHOOK_URL ?? ""
+    ),
+    slack_channel: String(
+      stored.slack_channel ?? process.env.SLACK_CHANNEL ?? "#security-alerts"
+    ),
+    n8n_webhook_url: String(
+      stored.n8n_webhook_url ?? process.env.N8N_WEBHOOK_URL ?? ""
+    ),
+    n8n_webhook_secret: String(
+      stored.n8n_webhook_secret ??
+        process.env.N8N_WEBHOOK_SECRET ??
+        "phaseguard-n8n-secret"
+    ),
+    imap_host: String(stored.imap_host ?? process.env.IMAP_HOST ?? ""),
+    imap_port: Number(stored.imap_port ?? process.env.IMAP_PORT ?? 993),
+    imap_secure:
+      stored.imap_secure !== undefined
+        ? Boolean(stored.imap_secure)
+        : (process.env.IMAP_SECURE ?? "true") !== "false",
+    imap_user: String(stored.imap_user ?? process.env.IMAP_USER ?? ""),
+    imap_pass: String(stored.imap_pass ?? process.env.IMAP_PASS ?? ""),
+    imap_mailbox: String(
+      stored.imap_mailbox ?? process.env.IMAP_MAILBOX ?? "INBOX"
+    ),
+    model_a: String(
+      stored.model_a ?? process.env.PHASEGUARD_MODEL_A ?? "gpt-4o-mini"
+    ),
+    model_b: String(
+      stored.model_b ?? process.env.PHASEGUARD_MODEL_B ?? "claude-sonnet-4-6"
+    ),
+    auto_quarantine_threshold: Number(stored.auto_quarantine_threshold ?? 75),
+  };
+}
+
+export async function saveIntegrationConfig(
+  patch: Partial<IntegrationConfig>
+): Promise<IntegrationConfig> {
+  const current = await getIntegrationConfig();
+  const merged: IntegrationConfig = {
+    ...current,
+    ...patch,
+  };
+  await queryRows(
+    `INSERT INTO integration_settings (key, value, updated_at)
+     VALUES ('runtime_config', $1::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [JSON.stringify(merged)]
+  );
+  return merged;
+}
