@@ -99,3 +99,104 @@ export function damerauLevenshtein(a: string, b: string): number {
 export function normalizeOrgName(name: string): string {
   return name
     .toLowerCase()
+    .replace(/\b(inc|llc|ltd|gmbh|llp|corp|corporation|co|plc|limited)\b\.?/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function computeNameSimilarity(a: string, b: string): number {
+  const na = normalizeOrgName(a);
+  const nb = normalizeOrgName(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  if (na.includes(nb) || nb.includes(na)) return 0.88;
+
+  const tokensA = new Set(na.split(" "));
+  const tokensB = new Set(nb.split(" "));
+  let intersection = 0;
+  for (const t of tokensA) {
+    if (tokensB.has(t)) intersection++;
+  }
+  const union = new Set([...tokensA, ...tokensB]).size;
+  const jaccard = union > 0 ? intersection / union : 0;
+
+  const dist = damerauLevenshtein(na, nb);
+  const editSim = 1 - dist / Math.max(na.length, nb.length);
+
+  return Math.max(jaccard, editSim * 0.92);
+}
+
+export function isApprovedDomainMatch(
+  senderDomain: string,
+  approvedDomains: string[]
+): boolean {
+  const cleanSender = senderDomain.toLowerCase();
+  return approvedDomains.some((approved) => {
+    const cleanApproved = approved.toLowerCase();
+    return (
+      cleanSender === cleanApproved ||
+      cleanSender.endsWith(`.${cleanApproved}`)
+    );
+  });
+}
+
+export function findClosestApprovedDomain(
+  senderDomain: string,
+  vendors: VendorRecord[]
+): {
+  vendor: VendorRecord | null;
+  approvedDomain: string | null;
+  editDistance: number | null;
+  homoglyphMatch: boolean;
+} {
+  const cleanSender = senderDomain.toLowerCase();
+  const normalizedSender = normalizeConfusables(cleanSender);
+
+  let bestVendor: VendorRecord | null = null;
+  let bestDomain: string | null = null;
+  let bestDistance = Infinity;
+  const homoglyphMatch = false;
+
+  for (const vendor of vendors) {
+    for (const approved of vendor.approved_domains) {
+      const cleanApproved = approved.toLowerCase();
+      const normalizedApproved = normalizeConfusables(cleanApproved);
+
+      // Exact homoglyph collision (e.g., apexcl0ud.de -> apexcloud.de or Cyrillic)
+      if (
+        cleanSender !== cleanApproved &&
+        (normalizedSender === normalizedApproved ||
+          normalizedSender.replace(/-/g, "") ===
+            normalizedApproved.replace(/-/g, ""))
+      ) {
+        return {
+          vendor,
+          approvedDomain: cleanApproved,
+          editDistance: damerauLevenshtein(cleanSender, cleanApproved),
+          homoglyphMatch: true,
+        };
+      }
+
+      // Compare root label + full domain
+      const distFull = damerauLevenshtein(cleanSender, cleanApproved);
+      const senderLabel = cleanSender.split(".")[0] ?? cleanSender;
+      const approvedLabel = cleanApproved.split(".")[0] ?? cleanApproved;
+      const distLabel = damerauLevenshtein(senderLabel, approvedLabel);
+      const effectiveDist = Math.min(distFull, distLabel);
+
+      if (effectiveDist < bestDistance) {
+        bestDistance = effectiveDist;
+        bestVendor = vendor;
+        bestDomain = cleanApproved;
+      }
+    }
+  }
+
+  return {
+    vendor: bestVendor,
+    approvedDomain: bestDomain,
+    editDistance: Number.isFinite(bestDistance) ? bestDistance : null,
+    homoglyphMatch,
+  };
+}
