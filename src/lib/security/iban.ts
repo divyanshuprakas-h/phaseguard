@@ -65,3 +65,71 @@ export function extractIbansFromText(text: string): string[] {
   }
   return Array.from(matches);
 }
+
+export function extractFinancialSignalsDeterministic(subject: string, body: string) {
+  const combined = `${subject}\n${body}`;
+
+  const ibans = extractIbansFromText(combined);
+  const primaryIban = ibans[0] ?? null;
+
+  // Invoice number patterns like INV-2026-8841, Invoice #44910
+  const invoiceMatch = combined.match(
+    /(?:invoice|inv|bill|ref)[\s#:.-]*([A-Z]{0,5}-?\d{3,10}(?:-\d{2,6})?)/i
+  );
+
+  // Amount + currency patterns like €48,500.00, EUR 48,500, $125,000, USD 19,200.50
+  let amount: number | null = null;
+  let currency: string | null = null;
+  const amountMatch =
+    combined.match(/(EUR|USD|GBP|CHF|SGD|AED|\$|€|£)\s*([0-9]{1,3}(?:[,\s][0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/i) ||
+    combined.match(/([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?)\s*(EUR|USD|GBP|CHF)/i);
+
+  if (amountMatch) {
+    const symMap: Record<string, string> = { "$": "USD", "€": "EUR", "£": "GBP" };
+    const first = amountMatch[1];
+    const second = amountMatch[2];
+    if (/^[0-9]/.test(first)) {
+      amount = Number(first.replace(/[,\s]/g, ""));
+      currency = (symMap[second] ?? second).toUpperCase();
+    } else {
+      currency = (symMap[first] ?? first).toUpperCase();
+      amount = Number(second.replace(/[,\s]/g, ""));
+    }
+    if (Number.isNaN(amount)) amount = null;
+  }
+
+  const swiftMatch = combined.match(/\b(?:SWIFT|BIC)[\s:]*([A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)\b/i);
+
+  const bankChangePatterns = [
+    /new bank account/i,
+    /updated? (?:bank|banking|remittance|wire|payment) details/i,
+    /change(?:d)? (?:our )?(?:iban|bank|account)/i,
+    /remit (?:to|payment to) (?:our )?new/i,
+    /please update your records/i,
+    /escrow|audit.*account|temporary.*account/i,
+  ];
+  const isBankChangeRequest = bankChangePatterns.some((re) => re.test(combined));
+
+  const urgencyPatterns: Array<[RegExp, string]> = [
+    [/\b(urgent|immediately|asap|today|within \d+ hours|eod|end of day)\b/i, "artificial_time_pressure"],
+    [/\b(confidential|do not mention|keep this between us|discreet|quietly)\b/i, "secrecy_isolation"],
+    [/\b(overdue|suspend|penalties|legal action|late fee|account freeze)\b/i, "coercive_consequence"],
+    [/\b(i am in a meeting|board meeting|traveling|cannot take calls|text only)\b/i, "callback_avoidance"],
+    [/\b(wire transfer|same[- ]day wire|swift transfer|bypass)\b/i, "irreversible_payment_rail"],
+  ];
+
+  const urgencyTactics = urgencyPatterns
+    .filter(([re]) => re.test(combined))
+    .map(([, label]) => label);
+
+  return {
+    invoice_number: invoiceMatch ? invoiceMatch[1] : null,
+    amount,
+    currency,
+    iban: primaryIban,
+    iban_valid_checksum: primaryIban ? validateIbanChecksum(primaryIban) : null,
+    swift_bic: swiftMatch ? swiftMatch[1].toUpperCase() : null,
+    is_bank_change_request: isBankChangeRequest,
+    urgency_tactics: urgencyTactics,
+  };
+}
