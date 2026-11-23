@@ -121,3 +121,127 @@ export async function sendSlackAlert(
         };
       }
       return {
+        attempted: true,
+        delivered: true,
+        channel,
+        status: "sent",
+        timestamp: new Date().toISOString(),
+      };
+    }
+
+    const res = await fetch("https://slack.com/api/chat.postMessage", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${botToken}`,
+      },
+      body: JSON.stringify({
+        channel,
+        ...payload,
+      }),
+    });
+    const data = (await res.json()) as { ok?: boolean; error?: string };
+    if (!data.ok) {
+      return {
+        attempted: true,
+        delivered: false,
+        channel,
+        status: "error",
+        error: data.error ?? "Slack API returned ok:false",
+        timestamp: new Date().toISOString(),
+      };
+    }
+    return {
+      attempted: true,
+      delivered: true,
+      channel,
+      status: "sent",
+      timestamp: new Date().toISOString(),
+    };
+  } catch (err) {
+    return {
+      attempted: true,
+      delivered: false,
+      channel,
+      status: "error",
+      error: err instanceof Error ? err.message : "Slack request failed",
+      timestamp: new Date().toISOString(),
+    };
+  }
+}
+
+export async function sendSlackTestMessage(
+  config: IntegrationConfig
+): Promise<SlackDispatchResult> {
+  const webhookUrl = config.slack_webhook_url?.trim();
+  const botToken = process.env.SLACK_BOT_TOKEN?.trim();
+  const channel = config.slack_channel || "#security-alerts";
+
+  if (!webhookUrl && !botToken) {
+    return {
+      attempted: false,
+      delivered: false,
+      channel,
+      status: "skipped_not_configured",
+      error: "Configure SLACK_WEBHOOK_URL or SLACK_BOT_TOKEN first.",
+    };
+  }
+
+  const testPayload = {
+    text: "PhaseGuard Connectivity Check: Autonomous BEC & Vendor Defense is connected to Slack.",
+  };
+
+  try {
+    if (webhookUrl) {
+      const res = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(testPayload),
+      });
+      if (!res.ok) {
+        return {
+          attempted: true,
+          delivered: false,
+          channel,
+          status: "error",
+          error: `HTTP ${res.status}`,
+          timestamp: new Date().toISOString(),
+        };
+      }
+      return {
+        attempted: true,
+        delivered: true,
+        channel,
+        status: "sent",
+        timestamp: new Date().toISOString(),
+      };
+    }
+
+    const res = await fetch("https://slack.com/api/chat.postMessage", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${botToken}`,
+      },
+      body: JSON.stringify({ channel, ...testPayload }),
+    });
+    const data = (await res.json()) as { ok?: boolean; error?: string };
+    return {
+      attempted: true,
+      delivered: Boolean(data.ok),
+      channel,
+      status: data.ok ? "sent" : "error",
+      error: data.ok ? undefined : data.error,
+      timestamp: new Date().toISOString(),
+    };
+  } catch (err) {
+    return {
+      attempted: true,
+      delivered: false,
+      channel,
+      status: "error",
+      error: err instanceof Error ? err.message : "Failed",
+      timestamp: new Date().toISOString(),
+    };
+  }
+}
