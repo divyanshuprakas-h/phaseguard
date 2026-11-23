@@ -49,3 +49,55 @@ export async function syncUnreadImapEmails<T>(
   const results: T[] = [];
   await client.connect();
 
+  try {
+    const lock = await client.getMailboxLock(config.imap_mailbox || "INBOX");
+    try {
+      const uids = await client.search({ seen: false }, { uid: true });
+      const targetUids = (Array.isArray(uids) ? uids : []).slice(-limit);
+
+      for (const uid of targetUids) {
+        const msg = await client.fetchOne(
+          String(uid),
+          { source: true },
+          { uid: true }
+        );
+        if (!msg || !msg.source) continue;
+
+        const parsed = await simpleParser(msg.source);
+        const fromAddr = parsed.from?.value?.[0];
+        const replyToAddr = parsed.replyTo?.value?.[0];
+        const authHeader = String(
+          parsed.headers.get("authentication-results") ?? ""
+        );
+
+        if (!fromAddr?.address) continue;
+
+        const bodyText =
+          parsed.text?.trim() || htmlToPlainText(String(parsed.html ?? ""));
+        if (!bodyText) continue;
+
+        const processed = await onEmail({
+          message_id: parsed.messageId ?? undefined,
+          sender_name: fromAddr.name ?? "",
+          sender_email: fromAddr.address,
+          reply_to_email: replyToAddr?.address ?? undefined,
+          auth_results: parseAuthHeader(authHeader),
+          subject: parsed.subject ?? "(No Subject)",
+          body_text: bodyText,
+          received_at: (parsed.date ?? new Date()).toISOString(),
+          source: "imap",
+        });
+
+        results.push(processed);
+        // Mark as Seen only after PhaseGuard finishes processing and persists it
+        await client.messageFlagsAdd(String(uid), ["\\Seen"], { uid: true });
+      }
+    } finally {
+      lock.release();
+    }
+  } finally {
+    await client.logout().catch(() => {});
+  }
+
+  return results;
+}
