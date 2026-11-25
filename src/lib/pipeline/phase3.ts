@@ -146,3 +146,151 @@ function deterministicModelBAudit(
     verdict = "suspicious";
   }
 
+  const agrees =
+    Math.abs(score - phase1.model_a_analysis.initial_risk_score) <= 20 &&
+    classification === phase1.model_a_analysis.initial_classification;
+
+  const reasoningParts: string[] = [];
+  if (phase2.vendor_verification.executive_impersonation.detected) {
+    reasoningParts.push(phase2.vendor_verification.executive_impersonation.reason ?? "Executive identity spoofed.");
+  }
+  reasoningParts.push(phase2.domain_mismatch.details);
+  if (phase2.iban_mismatch.status !== "no_iban_present") {
+    reasoningParts.push(phase2.iban_mismatch.details);
+  }
+  if (phase2.vendor_verification.amount_exceeds_auto_limit) {
+    reasoningParts.push(
+      `Requested amount exceeds vendor auto-approval ceiling (${phase2.vendor_verification.max_auto_approve_amount}).`
+    );
+  }
+
+  return {
+    provider,
+    model,
+    mode: "deterministic_fallback",
+    fallback_reason: fallbackReason,
+    agrees_with_model_a: agrees,
+    audit_verdict: verdict,
+    calibrated_risk_score: Math.min(100, Math.max(0, Math.round(score))),
+    calibrated_classification: classification,
+    discrepancies,
+    social_engineering_tactics: Array.from(new Set(tactics)),
+    reasoning: reasoningParts.join(" "),
+    confidence: 0.91,
+  };
+}
+
+export async function runPhase3CrossModelReflection(
+  input: IncomingEmailInput,
+  phase1: Phase1Result,
+  phase2: Phase2Result,
+  preferredModelB: string
+): Promise<ModelBAudit> {
+  const systemPrompt = `You are PhaseGuard AI Model B, an independent adversarial security auditor performing a Cross-Model Reflection Loop.
+Your role is to critically audit AI Model A's assessment against deterministic vendor database evidence, domain forensics, and IBAN checksum results.
+Challenge Model A if it missed social engineering, typosquatting, or IBAN changes, OR correct Model A if it over-flagged a fully verified vendor communication.
+Respond ONLY with a single JSON object with exact keys:
+{
+  "agrees_with_model_a": boolean,
+  "audit_verdict": "verified" | "suspicious" | "quarantined" | "pending_review",
+  "calibrated_risk_score": number,
+  "calibrated_classification": "verified_legitimate" | "vendor_impersonation" | "ceo_impersonation" | "lookalike_domain" | "iban_fraud" | "fake_invoice" | "urgent_social_engineering" | "suspicious_anomaly",
+  "discrepancies": string[],
+  "social_engineering_tactics": string[],
+  "reasoning": string,
+  "confidence": number
+}`;
+
+  const userPrompt = JSON.stringify({
+    email: {
+      sender_name: input.sender_name ?? "",
+      sender_email: phase1.sender_email,
+      reply_to_email: phase1.reply_to_email || null,
+      auth_results: phase1.auth_results,
+      subject: input.subject,
+      body_text: input.body_text,
+    },
+    extracted_financials: phase1.extracted_financials,
+    model_a_analysis: phase1.model_a_analysis,
+    deterministic_db_verification: {
+      vendor_verification: phase2.vendor_verification,
+      domain_mismatch: phase2.domain_mismatch,
+      iban_mismatch: phase2.iban_mismatch,
+      deterministic_flags: phase2.deterministic_flags,
+    },
+  });
+
+  const llmRes = await invokeSecurityModel({
+    role: "model_b",
+    preferredModel: preferredModelB,
+    systemPrompt,
+    userPrompt,
+  });
+
+  if (llmRes.ok && llmRes.data) {
+    const d = llmRes.data;
+    const baseDeterministic = deterministicModelBAudit(
+      input,
+      phase1,
+      phase2,
+      undefined,
+      llmRes.provider,
+      llmRes.model
+    );
+
+    // Deterministic hard guardrails override any LLM hallucinated leniency
+    const llmScore = Math.min(
+      100,
+      Math.max(0, Number(d.calibrated_risk_score ?? baseDeterministic.calibrated_risk_score))
+    );
+    const enforcedScore =
+      phase2.deterministic_flags.some((f) =>
+        [
+          "EXECUTIVE_IMPERSONATION",
+          "LOOKALIKE_DOMAIN",
+          "IBAN_MISMATCH",
+          "INVALID_IBAN_CHECKSUM",
+        ].includes(f)
+      )
+        ? Math.max(llmScore, baseDeterministic.calibrated_risk_score)
+        : llmScore;
+
+    return {
+      provider: llmRes.provider,
+      model: llmRes.model,
+      mode: "live_llm",
+      agrees_with_model_a:
+        typeof d.agrees_with_model_a === "boolean"
+          ? d.agrees_with_model_a
+          : baseDeterministic.agrees_with_model_a,
+      audit_verdict:
+        enforcedScore >= 75
+          ? "quarantined"
+          : ((d.audit_verdict as FinalDecision) ?? baseDeterministic.audit_verdict),
+      calibrated_risk_score: Math.round(enforcedScore),
+      calibrated_classification:
+        (d.calibrated_classification as ThreatClassification) ??
+        baseDeterministic.calibrated_classification,
+      discrepancies: Array.isArray(d.discrepancies)
+        ? d.discrepancies.map(String)
+        : baseDeterministic.discrepancies,
+      social_engineering_tactics: Array.isArray(d.social_engineering_tactics)
+        ? d.social_engineering_tactics.map(String)
+        : baseDeterministic.social_engineering_tactics,
+      reasoning:
+        typeof d.reasoning === "string" && d.reasoning.trim()
+          ? d.reasoning.trim()
+          : baseDeterministic.reasoning,
+      confidence: Math.min(1, Math.max(0, Number(d.confidence ?? 0.9))),
+    };
+  }
+
+  return deterministicModelBAudit(
+    input,
+    phase1,
+    phase2,
+    llmRes.error,
+    llmRes.provider,
+    llmRes.model
+  );
+}
