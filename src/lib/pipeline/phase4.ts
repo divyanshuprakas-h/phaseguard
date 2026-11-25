@@ -148,3 +148,154 @@ export async function runPhase4PolicyAndAction(params: {
 
   const receivedAt = input.received_at
     ? new Date(input.received_at).toISOString()
+    : new Date().toISOString();
+
+  const [inserted] = await queryRows<{ id: string }>(
+    `INSERT INTO emails (
+      message_id, content_hash, sender_name, sender_email, sender_domain,
+      reply_to_email, reply_to_domain, auth_results, claimed_vendor, matched_vendor_id,
+      subject, body_text, received_at, source, processing_status,
+      threat_classification, risk_level, risk_score, final_decision, decision_reason,
+      extracted_financials, model_a_analysis, vendor_verification,
+      domain_mismatch, iban_mismatch, model_b_audit, policy_actions,
+      human_review_status, ground_truth_label, processing_time_ms
+    ) VALUES (
+      $1, $2, $3, $4, $5,
+      $6, $7, $8::jsonb, $9, $10,
+      $11, $12, $13, $14, $15,
+      $16, $17, $18, $19, $20,
+      $21::jsonb, $22::jsonb, $23::jsonb,
+      $24::jsonb, $25::jsonb, $26::jsonb, $27::jsonb,
+      $28, $29, $30
+    )
+    ON CONFLICT (message_id) DO UPDATE SET
+      claimed_vendor = EXCLUDED.claimed_vendor,
+      matched_vendor_id = EXCLUDED.matched_vendor_id,
+      processing_status = EXCLUDED.processing_status,
+      threat_classification = EXCLUDED.threat_classification,
+      risk_level = EXCLUDED.risk_level,
+      risk_score = EXCLUDED.risk_score,
+      final_decision = EXCLUDED.final_decision,
+      decision_reason = EXCLUDED.decision_reason,
+      extracted_financials = EXCLUDED.extracted_financials,
+      model_a_analysis = EXCLUDED.model_a_analysis,
+      vendor_verification = EXCLUDED.vendor_verification,
+      domain_mismatch = EXCLUDED.domain_mismatch,
+      iban_mismatch = EXCLUDED.iban_mismatch,
+      model_b_audit = EXCLUDED.model_b_audit,
+      policy_actions = EXCLUDED.policy_actions,
+      human_review_status = EXCLUDED.human_review_status,
+      processing_time_ms = EXCLUDED.processing_time_ms,
+      updated_at = NOW()
+    RETURNING id`,
+    [
+      phase1.message_id,
+      phase1.content_hash,
+      phase1.sender_name,
+      phase1.sender_email,
+      phase1.sender_domain,
+      phase1.reply_to_email,
+      phase1.reply_to_domain,
+      JSON.stringify(phase1.auth_results),
+      phase1.claimed_vendor || phase2.matched_vendor?.name || "",
+      phase2.matched_vendor?.id ?? null,
+      input.subject,
+      input.body_text,
+      receivedAt,
+      input.source ?? "webhook",
+      policy.processing_status,
+      modelB.calibrated_classification,
+      policy.risk_level,
+      policy.risk_score,
+      policy.final_decision,
+      policy.decision_reason,
+      JSON.stringify(phase1.extracted_financials),
+      JSON.stringify(phase1.model_a_analysis),
+      JSON.stringify(phase2.vendor_verification),
+      JSON.stringify(phase2.domain_mismatch),
+      JSON.stringify(phase2.iban_mismatch),
+      JSON.stringify(modelB),
+      JSON.stringify(initialPolicyActions),
+      policy.human_review_status,
+      input.ground_truth_label ?? null,
+      processingTimeMs,
+    ]
+  );
+
+  const emailId = inserted.id;
+
+  const tempRecord: EmailRecord = {
+    id: emailId,
+    message_id: phase1.message_id,
+    content_hash: phase1.content_hash,
+    sender_name: phase1.sender_name,
+    sender_email: phase1.sender_email,
+    sender_domain: phase1.sender_domain,
+    reply_to_email: phase1.reply_to_email,
+    reply_to_domain: phase1.reply_to_domain,
+    auth_results: phase1.auth_results,
+    claimed_vendor: phase1.claimed_vendor || phase2.matched_vendor?.name || "",
+    matched_vendor_id: phase2.matched_vendor?.id ?? null,
+    subject: input.subject,
+    body_text: input.body_text,
+    received_at: receivedAt,
+    source: input.source ?? "webhook",
+    processing_status: policy.processing_status,
+    threat_classification: modelB.calibrated_classification,
+    risk_level: policy.risk_level,
+    risk_score: policy.risk_score,
+    final_decision: policy.final_decision,
+    decision_reason: policy.decision_reason,
+    extracted_financials: phase1.extracted_financials,
+    model_a_analysis: phase1.model_a_analysis,
+    vendor_verification: phase2.vendor_verification,
+    domain_mismatch: phase2.domain_mismatch,
+    iban_mismatch: phase2.iban_mismatch,
+    model_b_audit: modelB,
+    policy_actions: initialPolicyActions,
+    human_review_status: policy.human_review_status,
+    human_reviewer: "",
+    human_review_note: "",
+    human_reviewed_at: null,
+    ground_truth_label: input.ground_truth_label ?? null,
+    processing_time_ms: processingTimeMs,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+
+  // Trigger Slack for threats, suspicious anomalies, or pending human approvals
+  const shouldNotifySlack = policy.final_decision !== "verified";
+  const [slackResult, n8nResult] = await Promise.all([
+    shouldNotifySlack
+      ? sendSlackAlert(tempRecord, config)
+      : Promise.resolve(initialPolicyActions.slack_notification),
+    dispatchToN8n("email_analyzed", tempRecord, config),
+  ]);
+
+  const finalPolicyActions: PolicyActionsResult = {
+    ...initialPolicyActions,
+    slack_notification: slackResult,
+    n8n_dispatch: n8nResult,
+  };
+
+  await queryRows(
+    `UPDATE emails SET policy_actions = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+    [JSON.stringify(finalPolicyActions), emailId]
+  );
+
+  await insertAuditLog(emailId, "phaseguard-autonomous-engine", "pipeline_completed", {
+    final_decision: policy.final_decision,
+    risk_score: policy.risk_score,
+    rules_triggered: policy.rules_triggered,
+    model_a_mode: phase1.model_a_analysis.mode,
+    model_b_mode: modelB.mode,
+    slack_status: slackResult.status,
+    n8n_status: n8nResult.status,
+    processing_time_ms: processingTimeMs,
+  });
+
+  return {
+    ...tempRecord,
+    policy_actions: finalPolicyActions,
+  };
+}
