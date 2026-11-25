@@ -32,3 +32,38 @@ export async function processEmailThroughPhaseGuard(
       {
         message_id: phase1.message_id,
         content_hash: phase1.content_hash,
+        source: input.source ?? "webhook",
+      }
+    );
+    return {
+      deduplicated: true,
+      email: phase1.existing_email,
+    };
+  }
+
+  // Phase 2: Deterministic Entity Disambiguation
+  const phase2 = await runPhase2EntityDisambiguation(phase1);
+
+  // Phase 3: Cross-Model Reflection Loop (AI Model B)
+  const modelB = await runPhase3CrossModelReflection(
+    input,
+    phase1,
+    phase2,
+    config.model_b
+  );
+
+  // Phase 4: Autonomous Policy & Action
+  const email = await runPhase4PolicyAndAction({
+    input,
+    phase1,
+    phase2,
+    modelB,
+    config,
+    startedAtMs,
+  });
+
+  return {
+    deduplicated: false,
+    email,
+  };
+}
