@@ -212,3 +212,217 @@ export async function runPhase2EntityDisambiguation(
         status: "verified_match",
         sender_domain: phase1.sender_domain,
         reply_to_domain: phase1.reply_to_domain || null,
+        closest_approved_domain: closest.approvedDomain ?? vendor.approved_domains[0] ?? null,
+        edit_distance: 0,
+        homoglyph_normalized_match: false,
+        reply_to_mismatch: false,
+        auth_failures: authFailures,
+        details: `Sender domain ${phase1.sender_domain} matches approved domain registry for ${vendor.name}.`,
+      };
+    } else if (domainVerified && replyToMismatch) {
+      domainMismatch = {
+        status: "reply_to_mismatch",
+        sender_domain: phase1.sender_domain,
+        reply_to_domain: phase1.reply_to_domain || null,
+        closest_approved_domain: vendor.approved_domains[0] ?? null,
+        edit_distance: 0,
+        homoglyph_normalized_match: false,
+        reply_to_mismatch: true,
+        auth_failures: authFailures,
+        details: `Sender domain ${phase1.sender_domain} is approved, but Reply-To routes to external domain ${phase1.reply_to_domain}.`,
+      };
+    } else if (
+      closest.homoglyphMatch ||
+      hasNonAsciiHomoglyph(phase1.sender_domain)
+    ) {
+      domainMismatch = {
+        status: "homoglyph_attack",
+        sender_domain: phase1.sender_domain,
+        reply_to_domain: phase1.reply_to_domain || null,
+        closest_approved_domain: closest.approvedDomain,
+        edit_distance: closest.editDistance,
+        homoglyph_normalized_match: true,
+        reply_to_mismatch: replyToMismatch,
+        auth_failures: authFailures,
+        details: `Confusable / homoglyph domain ${phase1.sender_domain} mimics ${vendor.name}'s approved domain ${closest.approvedDomain}.`,
+      };
+    } else if (closest.editDistance !== null && closest.editDistance <= 2) {
+      domainMismatch = {
+        status: "lookalike_typosquat",
+        sender_domain: phase1.sender_domain,
+        reply_to_domain: phase1.reply_to_domain || null,
+        closest_approved_domain: closest.approvedDomain,
+        edit_distance: closest.editDistance,
+        homoglyph_normalized_match: false,
+        reply_to_mismatch: replyToMismatch,
+        auth_failures: authFailures,
+        details: `Typosquatted domain ${phase1.sender_domain} is within edit distance ${closest.editDistance} of approved domain ${closest.approvedDomain}.`,
+      };
+    } else if (FREE_WEBMAIL_DOMAINS.has(phase1.sender_domain)) {
+      domainMismatch = {
+        status: "free_webmail_impersonation",
+        sender_domain: phase1.sender_domain,
+        reply_to_domain: phase1.reply_to_domain || null,
+        closest_approved_domain: vendor.approved_domains[0] ?? null,
+        edit_distance: closest.editDistance,
+        homoglyph_normalized_match: false,
+        reply_to_mismatch: replyToMismatch,
+        auth_failures: authFailures,
+        details: `Sender claims to represent ${vendor.name} using free webmail provider ${phase1.sender_domain}.`,
+      };
+    } else {
+      domainMismatch = {
+        status: "unauthorized_domain",
+        sender_domain: phase1.sender_domain,
+        reply_to_domain: phase1.reply_to_domain || null,
+        closest_approved_domain: closest.approvedDomain,
+        edit_distance: closest.editDistance,
+        homoglyph_normalized_match: false,
+        reply_to_mismatch: replyToMismatch,
+        auth_failures: authFailures,
+        details: `Domain ${phase1.sender_domain} is not in ${vendor.name}'s approved domains (${vendor.approved_domains.join(", ")}).`,
+      };
+    }
+  } else {
+    const closestAny = findClosestApprovedDomain(phase1.sender_domain, vendors);
+    const isCloseToKnown =
+      closestAny.homoglyphMatch ||
+      (closestAny.editDistance !== null && closestAny.editDistance <= 2);
+
+    domainMismatch = {
+      status: isCloseToKnown
+        ? closestAny.homoglyphMatch
+          ? "homoglyph_attack"
+          : "lookalike_typosquat"
+        : replyToMismatch
+        ? "reply_to_mismatch"
+        : "unknown_vendor_domain",
+      sender_domain: phase1.sender_domain,
+      reply_to_domain: phase1.reply_to_domain || null,
+      closest_approved_domain: closestAny.approvedDomain,
+      edit_distance: closestAny.editDistance,
+      homoglyph_normalized_match: closestAny.homoglyphMatch,
+      reply_to_mismatch: replyToMismatch,
+      auth_failures: authFailures,
+      details: isCloseToKnown
+        ? `Domain ${phase1.sender_domain} closely mimics known vendor domain ${closestAny.approvedDomain}.`
+        : `Sender domain ${phase1.sender_domain} does not belong to any registered vendor in the Neon database.`,
+    };
+  }
+
+  // IBAN verification
+  const rawIban = phase1.extracted_financials.iban;
+  let ibanMismatch: IbanMismatchResult;
+  if (!rawIban) {
+    ibanMismatch = {
+      status: "no_iban_present",
+      extracted_iban: null,
+      checksum_valid: null,
+      verified_ibans: vendor?.verified_ibans ?? [],
+      details: "No IBAN account identifier extracted from email body or subject.",
+    };
+  } else {
+    const normIban = normalizeIban(rawIban);
+    const checksumValid = validateIbanChecksum(normIban);
+    const verifiedList = (vendor?.verified_ibans ?? []).map(normalizeIban);
+
+    if (!checksumValid) {
+      ibanMismatch = {
+        status: "invalid_iban_checksum",
+        extracted_iban: normIban,
+        checksum_valid: false,
+        verified_ibans: vendor?.verified_ibans ?? [],
+        details: `Extracted IBAN ${normIban} fails ISO 7064 Mod-97 checksum validation.`,
+      };
+    } else if (vendor && verifiedList.length > 0 && verifiedList.includes(normIban)) {
+      ibanMismatch = {
+        status: "verified_iban_match",
+        extracted_iban: normIban,
+        checksum_valid: true,
+        verified_ibans: vendor.verified_ibans,
+        details: `Extracted IBAN ${normIban} passes Mod-97 checksum and matches ${vendor.name}'s verified IBAN on file.`,
+      };
+    } else if (vendor && verifiedList.length > 0) {
+      ibanMismatch = {
+        status: "iban_mismatch",
+        extracted_iban: normIban,
+        checksum_valid: true,
+        verified_ibans: vendor.verified_ibans,
+        details: `CRITICAL: Extracted IBAN ${normIban} does NOT match ${vendor.name}'s verified IBANs (${vendor.verified_ibans.join(", ")}).`,
+      };
+    } else if (vendor) {
+      ibanMismatch = {
+        status: "unverified_vendor_iban",
+        extracted_iban: normIban,
+        checksum_valid: true,
+        verified_ibans: [],
+        details: `Valid IBAN ${normIban} supplied for ${vendor.name}, which has no verified IBANs registered yet. Escalating for manual verification.`,
+      };
+    } else {
+      ibanMismatch = {
+        status: "unverified_vendor_iban",
+        extracted_iban: normIban,
+        checksum_valid: true,
+        verified_ibans: [],
+        details: `Valid IBAN ${normIban} supplied by an unregistered or unverified sender.`,
+      };
+    }
+  }
+
+  const amountExceedsAutoLimit = Boolean(
+    vendor &&
+      phase1.extracted_financials.amount !== null &&
+      phase1.extracted_financials.amount > vendor.max_auto_approve_amount
+  );
+
+  const deterministicFlags: string[] = [];
+  if (execImpersonation.detected) {
+    deterministicFlags.push("EXECUTIVE_IMPERSONATION");
+  }
+  if (
+    domainMismatch.status === "lookalike_typosquat" ||
+    domainMismatch.status === "homoglyph_attack"
+  ) {
+    deterministicFlags.push("LOOKALIKE_DOMAIN");
+  } else if (
+    domainMismatch.status === "free_webmail_impersonation" ||
+    domainMismatch.status === "unauthorized_domain"
+  ) {
+    deterministicFlags.push("UNAUTHORIZED_VENDOR_DOMAIN");
+  }
+  if (replyToMismatch) {
+    deterministicFlags.push("REPLY_TO_MISMATCH");
+  }
+  if (authFailures.length > 0) {
+    deterministicFlags.push(`AUTH_FAILURE:${authFailures.join(",")}`);
+  }
+  if (ibanMismatch.status === "iban_mismatch") {
+    deterministicFlags.push("IBAN_MISMATCH");
+  } else if (ibanMismatch.status === "invalid_iban_checksum") {
+    deterministicFlags.push("INVALID_IBAN_CHECKSUM");
+  }
+  if (amountExceedsAutoLimit) {
+    deterministicFlags.push("EXCEEDS_VENDOR_AUTO_APPROVAL_LIMIT");
+  }
+
+  const vendorVerification: VendorVerificationResult = {
+    matched: Boolean(vendor),
+    match_type: matchType,
+    matched_vendor_id: vendor?.id ?? null,
+    matched_vendor_name: vendor?.name ?? null,
+    confidence,
+    approved_domains: vendor?.approved_domains ?? [],
+    verified_ibans: vendor?.verified_ibans ?? [],
+    amount_exceeds_auto_limit: amountExceedsAutoLimit,
+    max_auto_approve_amount: vendor?.max_auto_approve_amount ?? null,
+    executive_impersonation: execImpersonation,
+  };
+
+  return {
+    matched_vendor: vendor,
+    vendor_verification: vendorVerification,
+    domain_mismatch: domainMismatch,
+    iban_mismatch: ibanMismatch,
+    deterministic_flags: deterministicFlags,
+  };
+}
