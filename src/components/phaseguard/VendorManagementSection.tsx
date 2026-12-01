@@ -1,0 +1,291 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  Building2,
+  CheckCircle2,
+  Edit3,
+  Globe,
+  Landmark,
+  Mail,
+  Plus,
+  Shield,
+  Trash2,
+  X,
+} from "lucide-react";
+import FadeContent from "@/components/FadeContent";
+import SpotlightCard from "@/components/SpotlightCard";
+import type { ExecutiveRecord, RiskLevel, VendorRecord } from "@/lib/types";
+
+interface VendorFormState {
+  name: string;
+  aliases: string;
+  approved_domains: string;
+  verified_ibans: string;
+  bankName: string;
+  swift: string;
+  primary_contact_name: string;
+  primary_contact_email: string;
+  primary_contact_phone: string;
+  risk_tier: RiskLevel;
+  max_auto_approve_amount: string;
+  notes: string;
+}
+
+const EMPTY_FORM: VendorFormState = {
+  name: "",
+  aliases: "",
+  approved_domains: "",
+  verified_ibans: "",
+  bankName: "",
+  swift: "",
+  primary_contact_name: "",
+  primary_contact_email: "",
+  primary_contact_phone: "",
+  risk_tier: "medium",
+  max_auto_approve_amount: "25000",
+  notes: "",
+};
+
+export function VendorManagementSection({
+  vendors,
+  executives,
+  onRefresh,
+}: {
+  vendors: VendorRecord[];
+  executives: ExecutiveRecord[];
+  onRefresh: () => Promise<void>;
+}) {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState<VendorFormState>(EMPTY_FORM);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [execName, setExecName] = useState("");
+  const [execTitle, setExecTitle] = useState("");
+  const [execEmail, setExecEmail] = useState("");
+  const [addingExec, setAddingExec] = useState(false);
+  const [execError, setExecError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setModalOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [modalOpen]);
+
+  const openAdd = () => {
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setError(null);
+    setModalOpen(true);
+  };
+
+  const openEdit = (v: VendorRecord) => {
+    setEditingId(v.id);
+    setForm({
+      name: v.name,
+      aliases: v.aliases.join(", "),
+      approved_domains: v.approved_domains.join(", "),
+      verified_ibans: v.verified_ibans.join(", "),
+      bankName: v.bank_details.bankName ?? "",
+      swift: v.bank_details.swift ?? "",
+      primary_contact_name: v.primary_contact_name,
+      primary_contact_email: v.primary_contact_email,
+      primary_contact_phone: v.primary_contact_phone,
+      risk_tier: v.risk_tier,
+      max_auto_approve_amount: String(v.max_auto_approve_amount),
+      notes: v.notes,
+    });
+    setError(null);
+    setModalOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      const payload = {
+        name: form.name,
+        aliases: form.aliases
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        approved_domains: form.approved_domains
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        verified_ibans: form.verified_ibans
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        bank_details: {
+          bankName: form.bankName || undefined,
+          swift: form.swift || undefined,
+        },
+        primary_contact_name: form.primary_contact_name,
+        primary_contact_email: form.primary_contact_email,
+        primary_contact_phone: form.primary_contact_phone,
+        risk_tier: form.risk_tier,
+        max_auto_approve_amount: Number(form.max_auto_approve_amount || 25000),
+        notes: form.notes,
+      };
+
+      const res = await fetch(
+        editingId ? `/api/vendors/${editingId}` : "/api/vendors",
+        {
+          method: editingId ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to save vendor");
+      }
+      setModalOpen(false);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (v: VendorRecord) => {
+    if (!confirm(`Remove verified vendor "${v.name}" from Neon Postgres?`)) return;
+    await fetch(`/api/vendors/${v.id}`, { method: "DELETE" });
+    await onRefresh();
+  };
+
+  const handleAddExecutive = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddingExec(true);
+    setExecError(null);
+    try {
+      const res = await fetch("/api/executives", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: execName,
+          title: execTitle,
+          official_email: execEmail,
+        }),
+      });
+      if (res.ok) {
+        setExecName("");
+        setExecTitle("");
+        setExecEmail("");
+        await onRefresh();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setExecError(d.error || "Failed to add executive");
+      }
+    } finally {
+      setAddingExec(false);
+    }
+  };
+
+  const handleDeleteExecutive = async (id: string) => {
+    await fetch(`/api/executives?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    await onRefresh();
+  };
+
+  return (
+    <FadeContent trigger="mount" duration={0.4} className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-5 py-4">
+        <div>
+          <h2 className="text-sm font-semibold text-gray-900">
+            Verified Vendor Registry ({vendors.length})
+          </h2>
+          <p className="text-xs text-gray-500">
+            Authoritative source of truth for Phase 2 Deterministic Entity
+            Disambiguation & IBAN verification.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={openAdd}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-gray-800"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          Add Vendor
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {vendors.map((vendor) => (
+          <SpotlightCard
+            key={vendor.id}
+            theme="light"
+            spotlightColor="#18181b"
+            intensity={0.07}
+            className="!rounded-xl !border !border-gray-200 !bg-white !p-5 !shadow-none"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="rounded-lg border border-gray-200 bg-gray-50 p-2 text-gray-700">
+                  <Building2 className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-gray-900">
+                    {vendor.name}
+                  </h3>
+                  <div className="mt-0.5 text-xs text-gray-500">
+                    Auto-approve limit: $
+                    {vendor.max_auto_approve_amount.toLocaleString()} · Risk
+                    tier: {vendor.risk_tier}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => openEdit(vendor)}
+                  className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-800"
+                  title="Edit vendor"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDelete(vendor)}
+                  className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                  title="Delete vendor"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-2.5 border-t border-gray-100 pt-3.5 text-xs">
+              <div className="flex items-start gap-2">
+                <Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" />
+                <div>
+                  <span className="text-gray-500">Approved Domains: </span>
+                  <span className="font-mono text-gray-900">
+                    {vendor.approved_domains.join(", ")}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2">
+                <Landmark className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-gray-500">Verified IBANs:</span>
+                  {vendor.verified_ibans.length > 0 ? (
+                    vendor.verified_ibans.map((iban) => (
+                      <span
+                        key={iban}
+                        className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] text-emerald-800"
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        {iban}
+                      </span>
+                    ))
