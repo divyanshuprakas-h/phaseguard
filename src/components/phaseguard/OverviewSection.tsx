@@ -135,3 +135,141 @@ export function OverviewSection({
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {cards.map((card, idx) => {
           const Icon = card.icon;
+          return (
+            <SpotlightCard
+              key={card.label}
+              theme="light"
+              spotlightColor={card.spotlight}
+              intensity={0.09}
+              borderGlow={0.35}
+              className="!rounded-xl !border !border-gray-200 !bg-white !p-5 !shadow-none"
+            >
+              <div className="flex items-start justify-between">
+                <span className="text-xs font-medium text-gray-500">
+                  {card.label}
+                </span>
+                <Icon className="h-4 w-4 text-gray-400" />
+              </div>
+              <div
+                className={`mt-3 text-2xl font-semibold tracking-tight ${card.accent}`}
+              >
+                <CountUp
+                  to={card.value}
+                  decimals={card.decimals}
+                  suffix={card.suffix}
+                  duration={0.9}
+                  delay={idx * 0.04}
+                  trigger="load"
+                />
+              </div>
+            </SpotlightCard>
+          );
+        })}
+      </div>
+
+      <div className="rounded-xl border border-gray-200 bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 px-6 py-4">
+          <div>
+            <h2 className="text-sm font-semibold text-gray-900">
+              Recent Security Activity
+            </h2>
+            <p className="text-xs text-gray-500">
+              Latest emails evaluated across Phase 1–4. Select any event to
+              inspect cross-model forensics.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {metrics.total_emails === 0 && (
+              <button
+                type="button"
+                onClick={onSeedSamples}
+                disabled={seeding}
+                className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+              >
+                {seeding ? "Running Pipeline..." : "Load Evaluation Samples"}
+              </button>
+            )}
+            {metrics.pending_approvals > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab("approvals")}
+                className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
+              >
+                Review {metrics.pending_approvals} Pending
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigateTab("monitoring")}
+              className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+            >
+              View All Emails
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4">
+          {recentEmails.length === 0 ? (
+            <div className="py-12 text-center text-sm text-gray-500">
+              No emails processed yet. Click &ldquo;Load Evaluation Samples&rdquo;
+              or &ldquo;Analyze Email&rdquo; to execute the 4-phase security
+              pipeline.
+            </div>
+          ) : (
+            <AnimatedList
+              items={listItems}
+              theme="light"
+              frame={false}
+              showGradients={false}
+              width="100%"
+              maxHeight={460}
+              gap={8}
+              radius={10}
+              animation="fade"
+              stagger={0.04}
+              onItemSelect={(_item, index) => {
+                const target = recentEmails[index];
+                if (target) onSelectEmail(target);
+              }}
+              renderItem={(_item, index) => {
+                const email = recentEmails[index];
+                return (
+                  <div className="flex w-full items-center justify-between gap-4 px-1 py-0.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-gray-900">
+                          {email.subject}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-500">
+                        <span className="font-mono text-gray-700">
+                          {email.sender_email}
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {email.claimed_vendor ||
+                            email.vendor_verification.matched_vendor_name ||
+                            "Unknown Entity"}
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {formatClassification(email.threat_classification)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3">
+                      <span className="hidden font-mono text-xs text-gray-400 sm:inline">
+                        {formatRelativeTime(email.received_at)}
+                      </span>
+                      <DecisionBadge decision={email.final_decision} />
+                    </div>
+                  </div>
+                );
+              }}
+            />
+          )}
+        </div>
+      </div>
+    </FadeContent>
+  );
+}
