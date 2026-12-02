@@ -77,3 +77,83 @@ export function MonitoringSection({
         </div>
       </div>
 
+      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr className="border-b border-gray-200 bg-gray-50 text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+                <th className="px-4 py-3">Sender Email</th>
+                <th className="px-4 py-3">Claimed Company</th>
+                <th className="px-4 py-3">Subject</th>
+                <th className="px-4 py-3">Received</th>
+                <th className="px-4 py-3">Threat Classification</th>
+                <th className="px-4 py-3">Risk Level</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Final Decision</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100 text-sm">
+              {visible.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={8}
+                    className="px-4 py-12 text-center text-sm text-gray-500"
+                  >
+                    No emails match the current filter.
+                  </td>
+                </tr>
+              ) : (
+                visible.map((email) => (
+                  <tr
+                    key={email.id}
+                    onClick={() => onSelectEmail(email)}
+                    className="cursor-pointer transition hover:bg-gray-50"
+                  >
+                    <td className="px-4 py-3.5">
+                      <div className="font-mono text-xs font-medium text-gray-900">
+                        {email.sender_email}
+                      </div>
+                      {email.sender_name && (
+                        <div className="text-xs text-gray-500">
+                          {email.sender_name}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3.5 text-xs text-gray-700">
+                      {email.claimed_vendor ||
+                        email.vendor_verification.matched_vendor_name ||
+                        "—"}
+                    </td>
+                    <td className="max-w-[260px] truncate px-4 py-3.5 text-xs font-medium text-gray-900">
+                      {email.subject}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3.5 font-mono text-xs text-gray-500">
+                      {new Date(email.received_at).toLocaleString([], {
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </td>
+                    <td className="px-4 py-3.5 text-xs text-gray-700">
+                      {formatClassification(email.threat_classification)}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <RiskBadge risk={email.risk_level} score={email.risk_score} />
+                    </td>
+                    <td className="px-4 py-3.5 text-xs capitalize text-gray-600">
+                      {email.processing_status.replace(/_/g, " ")}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <DecisionBadge decision={email.final_decision} />
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </FadeContent>
+  );
+}
