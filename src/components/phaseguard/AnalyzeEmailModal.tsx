@@ -172,3 +172,178 @@ export function AnalyzeEmailModal({
             className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
           >
             <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4 p-6">
+          <div>
+            <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-gray-600">
+              <Sparkles className="h-3.5 w-3.5 text-gray-500" />
+              Test Attack & Verification Scenarios
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {PRESETS.map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => applyPreset(p)}
+                  className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-left text-xs transition hover:border-gray-300 hover:bg-gray-100"
+                >
+                  <span className="font-medium text-gray-800">{p.label}</span>
+                  <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-gray-500 border border-gray-200">
+                    {p.tag}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-gray-700">
+                Sender Display Name
+              </span>
+              <input
+                type="text"
+                value={senderName}
+                onChange={(e) => setSenderName(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-gray-400 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-gray-700">
+                Sender Email *
+              </span>
+              <input
+                type="email"
+                required
+                value={senderEmail}
+                onChange={(e) => setSenderEmail(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-sm text-gray-900 focus:border-gray-400 focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
+            <label className="block sm:col-span-3">
+              <span className="mb-1 block text-xs font-medium text-gray-700">
+                Reply-To Email
+              </span>
+              <input
+                type="email"
+                value={replyToEmail}
+                onChange={(e) => setReplyToEmail(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-sm text-gray-900 focus:border-gray-400 focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-gray-700">
+                SPF
+              </span>
+              <select
+                value={spf}
+                onChange={(e) => setSpf(e.target.value as typeof spf)}
+                className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-sm text-gray-900"
+              >
+                <option value="pass">pass</option>
+                <option value="softfail">softfail</option>
+                <option value="fail">fail</option>
+                <option value="none">none</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-gray-700">
+                DKIM
+              </span>
+              <select
+                value={dkim}
+                onChange={(e) => setDkim(e.target.value as typeof dkim)}
+                className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-sm text-gray-900"
+              >
+                <option value="pass">pass</option>
+                <option value="fail">fail</option>
+                <option value="none">none</option>
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-gray-700">
+                DMARC
+              </span>
+              <select
+                value={dmarc}
+                onChange={(e) => setDmarc(e.target.value as typeof dmarc)}
+                className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-sm text-gray-900"
+              >
+                <option value="pass">pass</option>
+                <option value="fail">fail</option>
+                <option value="none">none</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-gray-700">
+              Subject *
+            </span>
+            <input
+              type="text"
+              required
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 focus:border-gray-400 focus:outline-none"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-gray-700">
+              Email Body *
+            </span>
+            <textarea
+              required
+              rows={6}
+              value={bodyText}
+              onChange={(e) => setBodyText(e.target.value)}
+              className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm leading-relaxed text-gray-900 focus:border-gray-400 focus:outline-none"
+            />
+          </label>
+
+          {error && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {error}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-3 border-t border-gray-100 pt-4">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+            >
+              Cancel
+            </button>
+            <StarBorder
+              type="submit"
+              disabled={submitting}
+              theme="light"
+              color="#111827"
+              radius={10}
+              className="!px-4 !py-2 text-sm font-medium"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Running 4-Phase Pipeline...
+                </>
+              ) : (
+                <>
+                  <Send className="h-4 w-4" />
+                  Run Autonomous Inspection
+                </>
+              )}
+            </StarBorder>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
