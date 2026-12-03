@@ -119,3 +119,125 @@ export function ApprovalCenterSection({
                     <div className="flex flex-wrap items-center gap-2">
                       <DecisionBadge decision={email.final_decision} />
                       <RiskBadge
+                        risk={email.risk_level}
+                        score={email.risk_score}
+                      />
+                      <span className="font-mono text-xs text-gray-500">
+                        {email.sender_email}
+                      </span>
+                    </div>
+                    <h3 className="mt-2 text-sm font-semibold text-gray-900">
+                      {email.subject}
+                    </h3>
+                    <p className="mt-1.5 text-xs leading-relaxed text-gray-600">
+                      {email.decision_reason}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onSelectEmail(email)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    Inspect Full Forensics
+                  </button>
+                </div>
+
+                <div className="mt-4 grid grid-cols-1 gap-3 rounded-lg border border-gray-100 bg-gray-50 p-3 text-xs sm:grid-cols-3">
+                  <div>
+                    <span className="text-gray-400">Vendor Match: </span>
+                    <span className="font-medium text-gray-900">
+                      {email.vendor_verification.matched_vendor_name ||
+                        "Unregistered Vendor"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-gray-400">Requested Amount: </span>
+                    <span className="font-mono font-medium text-gray-900">
+                      {email.extracted_financials.amount !== null
+                        ? `${email.extracted_financials.currency ?? ""} ${email.extracted_financials.amount.toLocaleString()}`
+                        : "None"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-gray-400">Domain / IBAN: </span>
+                    <span className="font-mono text-gray-800">
+                      {email.domain_mismatch.status.replace(/_/g, " ")} /{" "}
+                      {email.iban_mismatch.status.replace(/_/g, " ")}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-col gap-3 border-t border-gray-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center">
+                    <input
+                      type="text"
+                      placeholder="Audit note (e.g. Verified via out-of-band phone callback)..."
+                      value={notesById[email.id] ?? ""}
+                      onChange={(e) =>
+                        setNotesById({
+                          ...notesById,
+                          [email.id]: e.target.value,
+                        })
+                      }
+                      className="w-full rounded-lg border border-gray-200 px-3 py-2 text-xs text-gray-900 sm:max-w-md"
+                    />
+                    {email.matched_vendor_id &&
+                      email.extracted_financials.iban &&
+                      email.extracted_financials.iban_valid_checksum &&
+                      (email.iban_mismatch.status === "iban_mismatch" ||
+                        email.iban_mismatch.status === "unverified_vendor_iban") && (
+                        <label className="flex items-center gap-1.5 text-xs text-gray-600">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(trustIbanById[email.id])}
+                            onChange={(e) =>
+                              setTrustIbanById({
+                                ...trustIbanById,
+                                [email.id]: e.target.checked,
+                              })
+                            }
+                          />
+                          Trust IBAN on vendor
+                        </label>
+                      )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleDecision(email, "reject")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      Reject & Quarantine
+                    </button>
+
+                    <StarBorder
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleDecision(email, "approve")}
+                      theme="light"
+                      color="#059669"
+                      backgroundColor="#ecfdf5"
+                      textColor="#047857"
+                      borderColor="#a7f3d0"
+                      radius={8}
+                      className="!px-3.5 !py-2 text-xs font-medium"
+                    >
+                      <ShieldAlert className="hidden" />
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Approve & Release
+                    </StarBorder>
+                  </div>
+                </div>
+              </SpotlightCard>
+            );
+          })}
+        </div>
+      )}
+    </FadeContent>
+  );
+}
