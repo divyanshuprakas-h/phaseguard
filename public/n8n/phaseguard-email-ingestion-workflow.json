@@ -1,0 +1,180 @@
+{
+  "name": "PhaseGuard — Autonomous Email Ingestion & 4-Phase BEC Triage",
+  "nodes": [
+    {
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "read",
+        "options": {}
+      },
+      "id": "imap-trigger-1",
+      "name": "Email Trigger (IMAP)",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.PHASEGUARD_BASE_URL || 'http://localhost:3000'}}/api/webhooks/n8n/ingest",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-phaseguard-secret",
+              "value": "={{$env.N8N_WEBHOOK_SECRET || 'phaseguard-n8n-secret'}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message_id: $json.messageId, sender_name: $json.from?.value?.[0]?.name || '', sender_email: $json.from?.value?.[0]?.address || $json.from, reply_to_email: $json.replyTo?.value?.[0]?.address || '', subject: $json.subject || '(No Subject)', body_text: $json.text || $json.textPlain || '', received_at: $json.date || new Date().toISOString() }) }}"
+      },
+      "id": "phaseguard-analyze-2",
+      "name": "PhaseGuard 4-Phase Analyzer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "string": [
+                  {
+                    "value1": "={{$json.final_decision}}",
+                    "value2": "quarantined"
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Quarantined"
+            },
+            {
+              "conditions": {
+                "string": [
+                  {
+                    "value1": "={{$json.final_decision}}",
+                    "value2": "pending_review"
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Pending Human Review"
+            },
+            {
+              "conditions": {
+                "string": [
+                  {
+                    "value1": "={{$json.final_decision}}",
+                    "value2": "suspicious"
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Suspicious"
+            }
+          ]
+        },
+        "fallbackOutput": "extra"
+      },
+      "id": "decision-switch-3",
+      "name": "Route Policy Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [740, 300]
+    },
+    {
+      "parameters": {
+        "channel": "#security-alerts",
+        "text": "=[QUARANTINED] PhaseGuard blocked {{$json.threat_classification}} from {{$json.email.sender_email}} (Risk {{$json.risk_score}}/100). Reason: {{$json.decision_reason}}"
+      },
+      "id": "slack-quarantine-4",
+      "name": "Slack Alert — Quarantined Threat",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1040, 140]
+    },
+    {
+      "parameters": {
+        "channel": "#finance-approvals",
+        "text": "=[APPROVAL REQUIRED] {{$json.email.subject}} from {{$json.email.sender_email}} requires manual review in PhaseGuard Approval Center. Reason: {{$json.decision_reason}}"
+      },
+      "id": "slack-approval-5",
+      "name": "Slack Alert — Human Review Required",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1040, 300]
+    },
+    {
+      "parameters": {
+        "channel": "#security-monitoring",
+        "text": "=[SUSPICIOUS] Anomaly detected on {{$json.email.subject}} ({{$json.email.sender_email}}). Logged for monitoring."
+      },
+      "id": "slack-suspicious-6",
+      "name": "Slack Alert — Suspicious Anomaly",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1040, 460]
+    }
+  ],
+  "connections": {
+    "Email Trigger (IMAP)": {
+      "main": [
+        [
+          {
+            "node": "PhaseGuard 4-Phase Analyzer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PhaseGuard 4-Phase Analyzer": {
+      "main": [
+        [
+          {
+            "node": "Route Policy Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Policy Decision": {
+      "main": [
+        [
+          {
+            "node": "Slack Alert — Quarantined Threat",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Alert — Human Review Required",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Alert — Suspicious Anomaly",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
