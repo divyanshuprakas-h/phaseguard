@@ -255,3 +255,261 @@ export function IntegrationsSection({
             <h3 className="text-sm font-semibold text-gray-900">
               Automation, Slack, IMAP & Cross-Model Settings
             </h3>
+            <p className="text-xs text-gray-500">
+              Runtime overrides stored in Neon Postgres alongside `.env.local`.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleTestSlack}
+              disabled={testingSlack}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {testingSlack ? "Sending..." : "Test Slack"}
+            </button>
+            <button
+              type="button"
+              onClick={handleSyncImap}
+              disabled={syncingImap}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${syncingImap ? "animate-spin" : ""}`}
+              />
+              {syncingImap ? "Syncing..." : "Sync IMAP Inbox"}
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-gray-800"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {saving ? "Saving..." : "Save Settings"}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+          {/* Slack & n8n */}
+          <div className="space-y-3 text-xs">
+            <h4 className="font-semibold text-gray-800">
+              Slack & n8n Webhook Dispatch
+            </h4>
+            <label className="block">
+              <span className="mb-1 block text-gray-600">
+                Slack Incoming Webhook URL
+              </span>
+              <input
+                type="password"
+                placeholder={
+                  data?.config.slack_webhook_configured
+                    ? `${data.config.slack_webhook_preview} (configured)`
+                    : "https://hooks.slack.com/services/..."
+                }
+                value={slackUrl}
+                onChange={(e) => setSlackUrl(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-gray-600">Slack Channel</span>
+              <input
+                type="text"
+                value={slackChannel}
+                onChange={(e) => setSlackChannel(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-gray-600">
+                Outbound n8n Webhook URL
+              </span>
+              <input
+                type="text"
+                placeholder="https://your-n8n.example/webhook/phaseguard-events"
+                value={n8nUrl}
+                onChange={(e) => setN8nUrl(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-gray-600">
+                n8n Shared Secret Header (`x-phaseguard-secret`)
+              </span>
+              <input
+                type="password"
+                placeholder={
+                  data?.config.n8n_webhook_secret_configured
+                    ? "•••••••• (configured)"
+                    : "Enter shared secret"
+                }
+                value={n8nSecret}
+                onChange={(e) => setN8nSecret(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+              />
+            </label>
+          </div>
+
+          {/* IMAP & Models */}
+          <div className="space-y-3 text-xs">
+            <h4 className="font-semibold text-gray-800">
+              IMAP Mailbox & Cross-Model Policy
+            </h4>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="col-span-2 block">
+                <span className="mb-1 block text-gray-600">IMAP Host</span>
+                <input
+                  type="text"
+                  placeholder="imap.gmail.com"
+                  value={imapHost}
+                  onChange={(e) => setImapHost(e.target.value)}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-gray-600">Port & TLS</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    value={imapPort}
+                    onChange={(e) => setImapPort(e.target.value)}
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                  />
+                  <label className="flex shrink-0 items-center gap-1 text-gray-600">
+                    <input
+                      type="checkbox"
+                      checked={imapSecure}
+                      onChange={(e) => setImapSecure(e.target.checked)}
+                    />
+                    TLS
+                  </label>
+                </div>
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className="mb-1 block text-gray-600">IMAP Username</span>
+                <input
+                  type="text"
+                  placeholder="security@company.com"
+                  value={imapUser}
+                  onChange={(e) => setImapUser(e.target.value)}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-gray-600">
+                  IMAP App Password
+                </span>
+                <input
+                  type="password"
+                  placeholder={
+                    data?.config.imap_pass_configured
+                      ? "•••••••• (configured)"
+                      : "App password"
+                  }
+                  value={imapPass}
+                  onChange={(e) => setImapPass(e.target.value)}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="block">
+                <span className="mb-1 block text-gray-600">AI Model A</span>
+                <input
+                  type="text"
+                  value={modelA}
+                  onChange={(e) => setModelA(e.target.value)}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-gray-600">AI Model B</span>
+                <input
+                  type="text"
+                  value={modelB}
+                  onChange={(e) => setModelB(e.target.value)}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-gray-600">
+                  Quarantine Threshold
+                </span>
+                <input
+                  type="number"
+                  min={50}
+                  max={99}
+                  value={threshold}
+                  onChange={(e) => setThreshold(e.target.value)}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      </form>
+
+      {/* Importable n8n Workflows */}
+      <div className="rounded-xl border border-gray-200 bg-white p-6">
+        <div className="flex items-center gap-2">
+          <Inbox className="h-4 w-4 text-gray-600" />
+          <h3 className="text-sm font-semibold text-gray-900">
+            n8n Automation Workflows & Inbound Webhook
+          </h3>
+        </div>
+        <p className="mt-1 text-xs text-gray-500">
+          Import either JSON workflow directly into n8n, or POST emails from any
+          n8n Email/Gmail/IMAP trigger to{" "}
+          <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-800">
+            POST /api/webhooks/n8n/ingest
+          </code>{" "}
+          with header{" "}
+          <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-800">
+            x-phaseguard-secret
+          </code>
+          .
+        </p>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <a
+            href="/n8n/phaseguard-email-ingestion-workflow.json"
+            download
+            className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-xs font-medium text-gray-800 hover:bg-gray-100"
+          >
+            <div>
+              <div className="font-semibold">
+                Email Ingestion & Autonomous Triage Workflow
+              </div>
+              <div className="mt-0.5 text-[11px] text-gray-500">
+                IMAP Trigger → PhaseGuard API → Decision Switch → Slack &
+                Quarantine
+              </div>
+            </div>
+            <Download className="h-4 w-4 text-gray-500" />
+          </a>
+
+          <a
+            href="/n8n/phaseguard-slack-approval-workflow.json"
+            download
+            className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-xs font-medium text-gray-800 hover:bg-gray-100"
+          >
+            <div>
+              <div className="font-semibold">
+                Human Approval Center Slack Escalation Workflow
+              </div>
+              <div className="mt-0.5 text-[11px] text-gray-500">
+                Slack Interactive Action → PhaseGuard Approval API → Finance
+                Notify
+              </div>
+            </div>
+            <Download className="h-4 w-4 text-gray-500" />
+          </a>
+        </div>
+      </div>
+    </FadeContent>
+  );
+}
