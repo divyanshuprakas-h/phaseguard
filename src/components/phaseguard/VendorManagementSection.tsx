@@ -289,3 +289,295 @@ export function VendorManagementSection({
                         {iban}
                       </span>
                     ))
+                  ) : (
+                    <span className="text-gray-400">None registered</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2">
+                <Mail className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" />
+                <div className="text-gray-700">
+                  <span className="text-gray-500">Primary Contact: </span>
+                  {vendor.primary_contact_name} (
+                  <span className="font-mono">{vendor.primary_contact_email}</span>
+                  )
+                  {vendor.primary_contact_phone
+                    ? ` · ${vendor.primary_contact_phone}`
+                    : ""}
+                </div>
+              </div>
+            </div>
+          </SpotlightCard>
+        ))}
+      </div>
+
+      {/* Protected Executives for CEO Impersonation Defense */}
+      <div className="rounded-xl border border-gray-200 bg-white p-5">
+        <div className="flex items-center gap-2">
+          <Shield className="h-4 w-4 text-gray-600" />
+          <h3 className="text-sm font-semibold text-gray-900">
+            Protected Executive Identities (CEO / CFO Impersonation Guard)
+          </h3>
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+          {executives.map((exec) => (
+            <div
+              key={exec.id}
+              className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-xs"
+            >
+              <div>
+                <div className="font-semibold text-gray-900">{exec.name}</div>
+                <div className="text-gray-500">{exec.title}</div>
+                <div className="mt-0.5 font-mono text-[11px] text-gray-700">
+                  {exec.official_email}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleDeleteExecutive(exec.id)}
+                className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <form
+          onSubmit={handleAddExecutive}
+          className="mt-4 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-4"
+        >
+          <input
+            type="text"
+            required
+            placeholder="Executive Name"
+            value={execName}
+            onChange={(e) => setExecName(e.target.value)}
+            className="rounded-lg border border-gray-200 px-3 py-1.5 text-xs"
+          />
+          <input
+            type="text"
+            required
+            placeholder="Title (e.g. VP Finance)"
+            value={execTitle}
+            onChange={(e) => setExecTitle(e.target.value)}
+            className="rounded-lg border border-gray-200 px-3 py-1.5 text-xs"
+          />
+          <input
+            type="email"
+            required
+            placeholder="Official Corporate Email"
+            value={execEmail}
+            onChange={(e) => setExecEmail(e.target.value)}
+            className="rounded-lg border border-gray-200 px-3 py-1.5 font-mono text-xs"
+          />
+          <button
+            type="submit"
+            disabled={addingExec}
+            className="rounded-lg border border-gray-200 bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-800 hover:bg-gray-200"
+          >
+            Add Executive
+          </button>
+        </form>
+        {execError && (
+          <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700">
+            {execError}
+          </div>
+        )}
+      </div>
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]">
+          <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-gray-200 bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4">
+              <h3 className="text-sm font-semibold text-gray-900">
+                {editingId ? "Edit Vendor" : "Add Verified Vendor"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSave} className="space-y-3.5 p-6 text-xs">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block font-medium text-gray-700">
+                    Vendor Name *
+                  </span>
+                  <input
+                    required
+                    type="text"
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block font-medium text-gray-700">
+                    Aliases (comma-separated)
+                  </span>
+                  <input
+                    type="text"
+                    value={form.aliases}
+                    onChange={(e) =>
+                      setForm({ ...form, aliases: e.target.value })
+                    }
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                  />
+                </label>
+              </div>
+
+              <label className="block">
+                <span className="mb-1 block font-medium text-gray-700">
+                  Approved Domains * (comma-separated)
+                </span>
+                <input
+                  required
+                  type="text"
+                  placeholder="apexcloud.de, billing.apexcloud.de"
+                  value={form.approved_domains}
+                  onChange={(e) =>
+                    setForm({ ...form, approved_domains: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm"
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block font-medium text-gray-700">
+                  Verified IBANs (comma-separated, ISO 7064 Mod-97 validated)
+                </span>
+                <input
+                  type="text"
+                  placeholder="DE89370400440532013000"
+                  value={form.verified_ibans}
+                  onChange={(e) =>
+                    setForm({ ...form, verified_ibans: e.target.value })
+                  }
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label className="block">
+                  <span className="mb-1 block font-medium text-gray-700">
+                    Primary Contact Name *
+                  </span>
+                  <input
+                    required
+                    type="text"
+                    value={form.primary_contact_name}
+                    onChange={(e) =>
+                      setForm({ ...form, primary_contact_name: e.target.value })
+                    }
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block font-medium text-gray-700">
+                    Primary Contact Email *
+                  </span>
+                  <input
+                    required
+                    type="email"
+                    value={form.primary_contact_email}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        primary_contact_email: e.target.value,
+                      })
+                    }
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block font-medium text-gray-700">
+                    Contact Phone
+                  </span>
+                  <input
+                    type="text"
+                    value={form.primary_contact_phone}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        primary_contact_phone: e.target.value,
+                      })
+                    }
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block font-medium text-gray-700">
+                    Risk Tier
+                  </span>
+                  <select
+                    value={form.risk_tier}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        risk_tier: e.target.value as RiskLevel,
+                      })
+                    }
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                  >
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="critical">Critical</option>
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="mb-1 block font-medium text-gray-700">
+                    Auto-Approve Amount Ceiling
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.max_auto_approve_amount}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        max_auto_approve_amount: e.target.value,
+                      })
+                    }
+                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                  />
+                </label>
+              </div>
+
+              {error && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-700">
+                  {error}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 border-t border-gray-100 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="rounded-lg border border-gray-200 px-4 py-2 font-medium text-gray-700 hover:bg-gray-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="rounded-lg bg-gray-900 px-4 py-2 font-medium text-white hover:bg-gray-800 disabled:opacity-50"
+                >
+                  {saving ? "Saving..." : "Save Vendor"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </FadeContent>
+  );
+}
