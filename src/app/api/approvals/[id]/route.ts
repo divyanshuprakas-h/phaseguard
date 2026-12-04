@@ -16,7 +16,7 @@ import {
   PayloadTooLargeError,
   readJsonBodyWithLimit,
 } from "@/lib/security/http";
-import { sanitizeSafeErrorMessage } from "@/lib/security/privacy";
+import { redactIbansInMessage, sanitizeSafeErrorMessage } from "@/lib/security/privacy";
 
 const UuidSchema = z.string().uuid();
 
@@ -57,10 +57,13 @@ export async function POST(
     const nextHumanStatus = isApprove ? "approved" : "rejected";
     // Actor identity comes strictly from verified server session, never caller-supplied reviewer string
     const reviewerLabel = `${auth.user.name} (${auth.user.email})`;
-    const cleanNote = parsed.data.note.trim();
+    const cleanNote = redactIbansInMessage(parsed.data.note.trim());
+    const preReviewNote = isApprove && existing.threat_classification !== "verified_legitimate"
+      ? `Pre-review classification: ${existing.threat_classification.replace(/_/g, " ")}. `
+      : "";
     const updatedReason = cleanNote
-      ? `${existing.decision_reason} | Human ${nextHumanStatus} by ${reviewerLabel}: ${cleanNote}`
-      : `${existing.decision_reason} | Human ${nextHumanStatus} by ${reviewerLabel}.`;
+      ? `${existing.decision_reason} | ${preReviewNote}Human ${nextHumanStatus} by ${reviewerLabel}: ${cleanNote}`
+      : `${existing.decision_reason} | ${preReviewNote}Human ${nextHumanStatus} by ${reviewerLabel}.`;
 
     const updatedEmail = await atomicApplyApprovalDecision({
       emailId: id,

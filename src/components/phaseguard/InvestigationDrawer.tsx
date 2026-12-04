@@ -48,9 +48,10 @@ function authSourceLabel(src?: AuthEvidenceSource): {
 }
 
 function crossModelLabel(status?: CrossModelStatus): string {
-  if (status === "independent_live") return "Independent Cross-Model Audit";
+  if (status === "independent_live")
+    return "Independent Cross-Model Audit (Distinct Providers)";
   if (status === "single_provider_or_same_family")
-    return "Single Provider / Same Model Family";
+    return "Single Gateway / Same Model Family";
   return "Deterministic Security Fallback";
 }
 
@@ -153,7 +154,14 @@ export function InvestigationDrawer({
               </span>
               <span className="font-mono text-xs font-medium text-gray-900">
                 <DecryptedText
-                  text={formatClassification(email.threat_classification)}
+                  text={
+                    email.human_review_status === "approved" &&
+                    email.threat_classification !== "verified_legitimate"
+                      ? `Verified Legitimate (Pre-review: ${formatClassification(
+                          email.threat_classification
+                        )})`
+                      : formatClassification(email.threat_classification)
+                  }
                   animateOn="view"
                   speed={30}
                   maxIterations={8}

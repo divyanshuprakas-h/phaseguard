@@ -318,6 +318,22 @@ export async function listEmails(filters?: {
   return rows.map(mapEmail);
 }
 
+export async function listPendingApprovals(
+  tenantId = DEFAULT_TENANT_ID,
+  limit = 100
+): Promise<EmailRecord[]> {
+  const safeLimit = Math.min(Math.max(limit, 1), 250);
+  const rows = await queryRows(
+    `SELECT * FROM emails
+     WHERE tenant_id = $1
+       AND (final_decision = 'pending_review' OR human_review_status = 'pending')
+     ORDER BY received_at DESC
+     LIMIT $2`,
+    [tenantId, safeLimit]
+  );
+  return rows.map(mapEmail);
+}
+
 export async function getEmailById(
   id: string,
   tenantId = DEFAULT_TENANT_ID
@@ -464,6 +480,10 @@ export async function atomicApplyApprovalDecision(params: {
     `UPDATE emails SET
       final_decision = $1,
       processing_status = 'completed',
+      threat_classification = CASE
+        WHEN $1 = 'verified' THEN 'verified_legitimate'
+        ELSE threat_classification
+      END,
       human_review_status = $2,
       human_reviewer = $3,
       human_reviewer_id = $4,

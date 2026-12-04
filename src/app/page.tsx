@@ -4,6 +4,7 @@ import {
   getOverviewMetrics,
   listEmails,
   listExecutives,
+  listPendingApprovals,
   listVendors,
 } from "@/lib/db";
 import { LoginView } from "@/components/phaseguard/LoginView";
@@ -28,9 +29,10 @@ export default async function HomePage() {
     return <LoginView authReady={totalUsers > 0 || envAdminConfigured} />;
   }
 
-  const [metrics, emails, vendors, executives] = await Promise.all([
+  const [metrics, emails, pendingApprovals, vendors, executives] = await Promise.all([
     getOverviewMetrics(),
     listEmails({ limit: 150 }),
+    listPendingApprovals(),
     listVendors(),
     listExecutives(),
   ]);
@@ -49,6 +51,7 @@ export default async function HomePage() {
       demoSeedingEnabled={demoSeedingEnabled}
       initialMetrics={metrics}
       initialEmails={emails}
+      initialPendingApprovals={pendingApprovals}
       initialVendors={vendors}
       initialExecutives={executives}
     />

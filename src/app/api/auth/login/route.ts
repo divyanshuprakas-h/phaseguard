@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  checkCsrfOrigin,
   createSessionForUser,
   ensureEnvAdminBootstrapped,
   setSessionCookie,
@@ -27,6 +28,12 @@ const LoginSchema = z.object({
 
 export async function POST(req: NextRequest) {
   try {
+    if (!checkCsrfOrigin(req)) {
+      return NextResponse.json(
+        { error: "Cross-origin request rejected" },
+        { status: 403 }
+      );
+    }
     const ip = getClientIp(req);
     const rl = await enforceRateLimit(`login:${ip}`, 15, 60);
     if (!rl.allowed) {

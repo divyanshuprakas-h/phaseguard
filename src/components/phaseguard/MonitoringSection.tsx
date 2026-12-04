@@ -136,7 +136,17 @@ export function MonitoringSection({
                       })}
                     </td>
                     <td className="px-4 py-3.5 text-xs text-gray-700">
-                      {formatClassification(email.threat_classification)}
+                      {email.human_review_status === "approved" &&
+                      email.threat_classification !== "verified_legitimate" ? (
+                        <div>
+                          <div className="text-gray-900">Verified Legitimate</div>
+                          <div className="text-[10px] text-gray-400">
+                            Pre-review: {formatClassification(email.threat_classification)}
+                          </div>
+                        </div>
+                      ) : (
+                        formatClassification(email.threat_classification)
+                      )}
                     </td>
                     <td className="px-4 py-3.5">
                       <RiskBadge risk={email.risk_level} score={email.risk_score} />

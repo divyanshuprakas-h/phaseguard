@@ -63,8 +63,12 @@ export function determineCrossModelStatus(
 
   const famA = getModelFamily(phase1.model_a_analysis.model);
   const famB = getModelFamily(modelBModel);
+  // True cross-model independence requires distinct direct API providers AND distinct model families.
+  // Routing multiple models through one single gateway broker counts as single_provider_or_same_family.
   if (
-    phase1.model_a_analysis.provider !== modelBProvider ||
+    phase1.model_a_analysis.provider !== modelBProvider &&
+    phase1.model_a_analysis.provider !== "Neon AI Gateway" &&
+    modelBProvider !== "Neon AI Gateway" &&
     famA !== famB
   ) {
     return "independent_live";
@@ -228,7 +232,12 @@ function deterministicModelBAudit(
   } else if (
     !phase2.vendor_verification.matched &&
     phase1.extracted_financials.invoice_number &&
-    score >= 55
+    score >= 55 &&
+    (tactics.length > 0 ||
+      phase2.domain_mismatch.reply_to_mismatch ||
+      phase2.domain_mismatch.auth_failures.length > 0 ||
+      phase2.urls_inspected.high_risk_count > 0 ||
+      phase1.model_a_analysis.initial_classification === "fake_invoice")
   ) {
     classification = "fake_invoice";
   } else if (score >= 40) {
@@ -361,6 +370,12 @@ export function validateAndMergeModelBAudit(
     model
   );
 
+  const calibratedClassification = hasConfirmedDeterministicThreat
+    ? baseDeterministic.calibrated_classification
+    : auditVerdict === "verified" && d.calibrated_classification !== "verified_legitimate"
+    ? "verified_legitimate"
+    : d.calibrated_classification;
+
   return {
     provider,
     model,
@@ -370,9 +385,7 @@ export function validateAndMergeModelBAudit(
       d.agrees_with_model_a ?? baseDeterministic.agrees_with_model_a,
     audit_verdict: auditVerdict,
     calibrated_risk_score: Math.round(enforcedScore),
-    calibrated_classification: hasConfirmedDeterministicThreat
-      ? baseDeterministic.calibrated_classification
-      : d.calibrated_classification,
+    calibrated_classification: calibratedClassification,
     discrepancies: d.discrepancies ?? baseDeterministic.discrepancies,
     social_engineering_tactics:
       d.social_engineering_tactics ?? baseDeterministic.social_engineering_tactics,

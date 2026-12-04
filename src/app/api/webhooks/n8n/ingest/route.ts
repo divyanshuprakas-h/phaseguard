@@ -91,11 +91,11 @@ export async function POST(req: NextRequest) {
         .toLowerCase();
       const trustedMatch =
         config.n8n_trust_gateway_auth &&
-        (config.trusted_auth_gateway_hosts.length === 0 ||
-          (Boolean(gatewayHost) &&
-            config.trusted_auth_gateway_hosts.some(
-              (h) => gatewayHost === h || gatewayHost?.endsWith(`.${h}`)
-            )));
+        config.trusted_auth_gateway_hosts.length > 0 &&
+        Boolean(gatewayHost) &&
+        config.trusted_auth_gateway_hosts.some(
+          (h) => gatewayHost === h || gatewayHost?.endsWith(`.${h}`)
+        );
       authMode = trustedMatch ? "gateway_verified" : "scanner_supplied";
     }
 

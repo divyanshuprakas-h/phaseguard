@@ -79,6 +79,7 @@ export function PhaseGuardApp({
   demoSeedingEnabled,
   initialMetrics,
   initialEmails,
+  initialPendingApprovals,
   initialVendors,
   initialExecutives,
 }: {
@@ -86,12 +87,16 @@ export function PhaseGuardApp({
   demoSeedingEnabled: boolean;
   initialMetrics: OverviewMetrics;
   initialEmails: EmailRecord[];
+  initialPendingApprovals: EmailRecord[];
   initialVendors: VendorRecord[];
   initialExecutives: ExecutiveRecord[];
 }) {
   const [activeTab, setActiveTab] = useState<NavTab>("overview");
   const [metrics, setMetrics] = useState<OverviewMetrics>(initialMetrics);
   const [emails, setEmails] = useState<EmailRecord[]>(initialEmails);
+  const [pendingApprovals, setPendingApprovals] = useState<EmailRecord[]>(
+    initialPendingApprovals
+  );
   const [vendors, setVendors] = useState<VendorRecord[]>(initialVendors);
   const [executives, setExecutives] =
     useState<ExecutiveRecord[]>(initialExecutives);
@@ -116,12 +121,13 @@ export function PhaseGuardApp({
   const refreshAll = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [ovRes, emRes, venRes] = await Promise.all([
+      const [ovRes, emRes, apRes, venRes] = await Promise.all([
         fetch("/api/overview"),
         fetch("/api/emails?limit=150"),
+        fetch("/api/approvals"),
         fetch("/api/vendors"),
       ]);
-      if (ovRes.status === 401 || emRes.status === 401) {
+      if (ovRes.status === 401 || emRes.status === 401 || apRes.status === 401) {
         window.location.reload();
         return;
       }
@@ -132,6 +138,10 @@ export function PhaseGuardApp({
       if (emRes.ok) {
         const em = await emRes.json();
         if (em.emails) setEmails(em.emails);
+      }
+      if (apRes.ok) {
+        const ap = await apRes.json();
+        if (ap.approvals) setPendingApprovals(ap.approvals);
       }
       if (venRes.ok) {
         const ven = await venRes.json();
@@ -158,11 +168,7 @@ export function PhaseGuardApp({
     window.location.reload();
   };
 
-  const pendingApprovals = emails.filter(
-    (e) =>
-      e.final_decision === "pending_review" ||
-      e.human_review_status === "pending"
-  );
+  const pendingCount = metrics.pending_approvals ?? pendingApprovals.length;
 
   const navItems: Array<{
     id: NavTab;
@@ -177,7 +183,7 @@ export function PhaseGuardApp({
       id: "approvals",
       label: "Human Approval",
       icon: Clock,
-      badge: pendingApprovals.length,
+      badge: pendingCount,
       visible: true,
     },
     { id: "vendors", label: "Vendor Management", icon: Building2, visible: true },

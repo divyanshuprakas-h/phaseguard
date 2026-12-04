@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth";
-import { listEmails } from "@/lib/db";
+import { listPendingApprovals } from "@/lib/db";
 import { sanitizeSafeErrorMessage } from "@/lib/security/privacy";
 
 export async function GET(req: NextRequest) {
@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
   if (!auth.ok) return auth.response;
 
   try {
-    const pending = await listEmails({ decision: "pending_review", limit: 100 });
+    const pending = await listPendingApprovals();
     return NextResponse.json({ approvals: pending });
   } catch (err) {
     return NextResponse.json(

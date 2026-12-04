@@ -29,7 +29,7 @@ import {
 import { inspectEmailUrlsStatic } from "../src/lib/security/urls.ts";
 import { inspectAttachmentMetadata } from "../src/lib/security/attachments.ts";
 import { computeOverviewMetricsFromRows } from "../src/lib/db.ts";
-import { hashPassword, hasRole, verifyPassword } from "../src/lib/auth.ts";
+import { checkCsrfOrigin, hashPassword, hasRole, verifyPassword } from "../src/lib/auth.ts";
 import { parseTrustedAuthenticationResultsHeader } from "../src/lib/integrations/imap.ts";
 import {
   normalizeAuthEvidence,
@@ -39,6 +39,25 @@ import {
   determineCrossModelStatus,
   validateAndMergeModelBAudit,
 } from "../src/lib/pipeline/phase3.ts";
+import { redactIbansInMessage } from "../src/lib/security/privacy.ts";
+import { checkInMemoryRateLimit } from "../src/lib/security/http.ts";
+import { NextRequest } from "next/server";
+import { GET as getOverview } from "../src/app/api/overview/route.ts";
+import { GET as getEmails } from "../src/app/api/emails/route.ts";
+import { POST as postAnalyze } from "../src/app/api/emails/analyze/route.ts";
+import { POST as postSeedSamples } from "../src/app/api/emails/seed-samples/route.ts";
+import { GET as getApprovals } from "../src/app/api/approvals/route.ts";
+import { POST as postApprovalDecision } from "../src/app/api/approvals/[id]/route.ts";
+import { GET as getVendors, POST as postVendor } from "../src/app/api/vendors/route.ts";
+import { GET as getExecutives, POST as postExecutive } from "../src/app/api/executives/route.ts";
+import { GET as getIntegrations, PUT as putIntegrations } from "../src/app/api/integrations/route.ts";
+import { POST as postSlackTest } from "../src/app/api/integrations/slack/test/route.ts";
+import { POST as postImapSync } from "../src/app/api/integrations/imap/sync/route.ts";
+import { GET as getUsers, POST as postUser } from "../src/app/api/admin/users/route.ts";
+import { POST as postRetention } from "../src/app/api/admin/retention/route.ts";
+import { GET as getAuthMe } from "../src/app/api/auth/me/route.ts";
+import { POST as postLogin } from "../src/app/api/auth/login/route.ts";
+import { POST as postLogout } from "../src/app/api/auth/logout/route.ts";
 import type { Phase1Result } from "../src/lib/pipeline/phase1.ts";
 import type { Phase2Result } from "../src/lib/pipeline/phase2.ts";
 import type { VendorRecord } from "../src/lib/types.ts";
@@ -395,4 +414,205 @@ test("Password hashing and role checks enforce authentication primitives", () =>
   };
   assert.equal(hasRole(analyst, ["security_analyst"]), true);
   assert.equal(hasRole(analyst, ["approver", "security_admin"]), false);
+});
+
+test("Cross-model independence refuses single-gateway claims and prevents verified fake_invoice mismatch", () => {
+  const livePhase1: Phase1Result = {
+    is_duplicate: false,
+    existing_email: null,
+    message_id: "m-cm",
+    content_hash: "h-cm",
+    sender_name: "Henrik",
+    sender_email: "billing@meridiandata.io",
+    sender_domain: "meridiandata.io",
+    reply_to_email: "",
+    reply_to_domain: "",
+    auth_results: { spf: "pass", dkim: "pass", dmarc: "pass", verification_source: "gateway_verified" },
+    claimed_vendor: "Meridian Data Systems Ltd",
+    extracted_financials: {
+      invoice_number: "INV-2026-100",
+      amount: 5000,
+      currency: "EUR",
+      due_date: null,
+      iban: "NL91ABNA0417164300",
+      iban_valid_checksum: true,
+      swift_bic: null,
+      bank_name: null,
+      is_bank_change_request: false,
+      urgency_tactics: [],
+      requested_action: "Pay invoice",
+    },
+    model_a_analysis: {
+      provider: "Neon AI Gateway",
+      model: "gpt-4o-mini",
+      mode: "live_llm",
+      claimed_vendor: "Meridian Data Systems Ltd",
+      claimed_executive: null,
+      intent: "invoice",
+      summary: "Normal invoice",
+      initial_risk_score: 12,
+      initial_classification: "verified_legitimate",
+      indicators: [],
+      confidence: 0.95,
+    },
+  };
+
+  // Both models via single Neon AI Gateway must NOT claim independent_live
+  assert.equal(
+    determineCrossModelStatus(livePhase1, "live_llm", "Neon AI Gateway", "claude-sonnet-4-6"),
+    "single_provider_or_same_family"
+  );
+
+  // Distinct direct providers & model families qualify as independent_live
+  assert.equal(
+    determineCrossModelStatus(
+      { ...livePhase1, model_a_analysis: { ...livePhase1.model_a_analysis, provider: "OpenAI" } },
+      "live_llm",
+      "Anthropic",
+      "claude-sonnet-4-6"
+    ),
+    "independent_live"
+  );
+
+  // Coherent verified decision cannot retain fake_invoice label
+  const cleanPhase2: Phase2Result = {
+    matched_vendor: MOCK_VENDORS[0],
+    vendor_verification: {
+      matched: true,
+      match_type: "exact_domain",
+      matched_vendor_id: "v1",
+      matched_vendor_name: "Apex Cloud",
+      confidence: 1,
+      approved_domains: ["meridiandata.io"],
+      verified_ibans: ["NL91 •••• •••• 4300"],
+      amount_exceeds_auto_limit: false,
+      max_auto_approve_amount: 50000,
+      executive_impersonation: { detected: false, matched_executive_name: null, matched_executive_title: null, official_email: null, reason: null },
+    },
+    domain_mismatch: {
+      status: "verified_match",
+      sender_domain: "meridiandata.io",
+      reply_to_domain: null,
+      closest_approved_domain: "meridiandata.io",
+      edit_distance: 0,
+      homoglyph_normalized_match: false,
+      reply_to_mismatch: false,
+      auth_failures: [],
+      details: "Exact match",
+    },
+    iban_mismatch: {
+      status: "verified_iban_match",
+      extracted_iban: "NL91ABNA0417164300",
+      checksum_valid: true,
+      verified_ibans: ["NL91 •••• •••• 4300"],
+      details: "Matched",
+    },
+    urls_inspected: inspectEmailUrlsStatic("", "", undefined, MOCK_VENDORS),
+    attachments_metadata: inspectAttachmentMetadata(undefined),
+    deterministic_flags: [],
+  };
+
+  const mergedVerified = validateAndMergeModelBAudit(
+    {
+      agrees_with_model_a: true,
+      audit_verdict: "verified",
+      calibrated_risk_score: 14,
+      calibrated_classification: "fake_invoice",
+      reasoning: "Verified",
+      confidence: 0.9,
+    },
+    livePhase1,
+    cleanPhase2,
+    "OpenAI",
+    "gpt-4o-mini"
+  );
+  assert.equal(mergedVerified.audit_verdict, "verified");
+  assert.equal(mergedVerified.calibrated_classification, "verified_legitimate");
+});
+
+test("CSRF origin validation, IBAN audit note masking, and rate limiting enforce safety", async () => {
+  const crossOriginReq = new NextRequest("https://phaseguard.example.com/api/auth/login", {
+    method: "POST",
+    headers: {
+      host: "phaseguard.example.com",
+      origin: "https://evil-attacker.example",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ email: "a@b.com", password: "password1234" }),
+  });
+  assert.equal(checkCsrfOrigin(crossOriginReq), false);
+  assert.equal((await postLogin(crossOriginReq)).status, 403);
+  assert.equal((await postLogout(crossOriginReq)).status, 403);
+
+  const sameOriginReq = new NextRequest("https://phaseguard.example.com/api/emails/analyze", {
+    method: "POST",
+    headers: { host: "phaseguard.example.com", origin: "https://phaseguard.example.com" },
+  });
+  assert.equal(checkCsrfOrigin(sameOriginReq), true);
+
+  assert.equal(
+    redactIbansInMessage("Approved bank change DE89370400440532013000 via callback").includes("DE89370400440532013000"),
+    false
+  );
+
+  const rlKey = `test-rl-${Date.now()}`;
+  assert.equal(checkInMemoryRateLimit(rlKey, 2, 60).allowed, true);
+  assert.equal(checkInMemoryRateLimit(rlKey, 2, 60).allowed, true);
+  assert.equal(checkInMemoryRateLimit(rlKey, 2, 60).allowed, false);
+});
+
+test("Every sensitive API route rejects anonymous requests with 401", async () => {
+  const origAdminEmail = process.env.PHASEGUARD_ADMIN_EMAIL;
+  const origAdminPass = process.env.PHASEGUARD_ADMIN_PASSWORD;
+  delete process.env.PHASEGUARD_ADMIN_EMAIL;
+  delete process.env.PHASEGUARD_ADMIN_PASSWORD;
+
+  try {
+    const anonGet = (url: string) => new NextRequest(url, { method: "GET" });
+    const anonPost = (url: string) =>
+      new NextRequest(url, {
+        method: "POST",
+        headers: { host: "phaseguard.example.com", origin: "https://phaseguard.example.com" },
+      });
+    const anonPut = (url: string) =>
+      new NextRequest(url, {
+        method: "PUT",
+        headers: { host: "phaseguard.example.com", origin: "https://phaseguard.example.com" },
+      });
+
+    const checks: Array<[string, Promise<Response>]> = [
+      ["GET /api/auth/me", getAuthMe(anonGet("https://phaseguard.example.com/api/auth/me"))],
+      ["GET /api/overview", getOverview(anonGet("https://phaseguard.example.com/api/overview"))],
+      ["GET /api/emails", getEmails(anonGet("https://phaseguard.example.com/api/emails"))],
+      ["POST /api/emails/analyze", postAnalyze(anonPost("https://phaseguard.example.com/api/emails/analyze"))],
+      ["POST /api/emails/seed-samples", postSeedSamples(anonPost("https://phaseguard.example.com/api/emails/seed-samples"))],
+      ["GET /api/approvals", getApprovals(anonGet("https://phaseguard.example.com/api/approvals"))],
+      [
+        "POST /api/approvals/[id]",
+        postApprovalDecision(
+          anonPost("https://phaseguard.example.com/api/approvals/00000000-0000-0000-0000-000000000000"),
+          { params: Promise.resolve({ id: "00000000-0000-0000-0000-000000000000" }) }
+        ),
+      ],
+      ["GET /api/vendors", getVendors(anonGet("https://phaseguard.example.com/api/vendors"))],
+      ["POST /api/vendors", postVendor(anonPost("https://phaseguard.example.com/api/vendors"))],
+      ["GET /api/executives", getExecutives(anonGet("https://phaseguard.example.com/api/executives"))],
+      ["POST /api/executives", postExecutive(anonPost("https://phaseguard.example.com/api/executives"))],
+      ["GET /api/integrations", getIntegrations(anonGet("https://phaseguard.example.com/api/integrations"))],
+      ["PUT /api/integrations", putIntegrations(anonPut("https://phaseguard.example.com/api/integrations"))],
+      ["POST /api/integrations/slack/test", postSlackTest(anonPost("https://phaseguard.example.com/api/integrations/slack/test"))],
+      ["POST /api/integrations/imap/sync", postImapSync(anonPost("https://phaseguard.example.com/api/integrations/imap/sync"))],
+      ["GET /api/admin/users", getUsers(anonGet("https://phaseguard.example.com/api/admin/users"))],
+      ["POST /api/admin/users", postUser(anonPost("https://phaseguard.example.com/api/admin/users"))],
+      ["POST /api/admin/retention", postRetention(anonPost("https://phaseguard.example.com/api/admin/retention"))],
+    ];
+
+    for (const [label, promise] of checks) {
+      const res = await promise;
+      assert.equal(res.status, 401, `Expected 401 for anonymous ${label}`);
+    }
+  } finally {
+    if (origAdminEmail !== undefined) process.env.PHASEGUARD_ADMIN_EMAIL = origAdminEmail;
+    if (origAdminPass !== undefined) process.env.PHASEGUARD_ADMIN_PASSWORD = origAdminPass;
+  }
 });

@@ -11,7 +11,14 @@ const ROOT = ${JSON.stringify(process.cwd())};
 export async function resolve(specifier, context, nextResolve) {
   let target = specifier;
   if (specifier.startsWith("@/")) {
-    target = pathToFileURL(path.join(ROOT, "src", specifier.slice(2))).href;
+    const candidate = path.join(ROOT, "src", specifier.slice(2));
+    if (!fs.existsSync(candidate) && fs.existsSync(candidate + ".ts")) {
+      target = pathToFileURL(candidate + ".ts").href;
+    } else if (!fs.existsSync(candidate) && fs.existsSync(path.join(candidate, "index.ts"))) {
+      target = pathToFileURL(path.join(candidate, "index.ts")).href;
+    } else {
+      target = pathToFileURL(candidate).href;
+    }
   } else if (
     (specifier.startsWith("./") || specifier.startsWith("../")) &&
     context.parentURL &&

@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react';
 import {
@@ -596,10 +597,13 @@ const AnimatedList = ({
                     {(entry.image || entry.icon) && (
                       <span className={LEAD_CLASS}>
                         {entry.image ? (
-                          <img
+                          <Image
                             className="block h-full w-full object-cover"
                             src={entry.image}
                             alt=""
+                            width={36}
+                            height={36}
+                            unoptimized
                             draggable={false}
                           />
                         ) : (
