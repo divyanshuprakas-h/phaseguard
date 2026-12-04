@@ -17,3 +17,23 @@ Configured via `components.json`:
   "registries": {
     "@react-bits": "https://reactbits.dev/r/{name}.json"
   }
+}
+```
+And `.vscode/mcp.json` (`shadcn@latest mcp`) for pulling additional React Bits components.
+
+## Running Locally
+
+```bash
+npm install
+npm run dev
+```
+
+Configure optional keys in `.env.local` or in the **n8n & Slack** UI tab:
+- `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` (or Neon AI Gateway credits)
+- `SLACK_WEBHOOK_URL` or `SLACK_BOT_TOKEN`
+- `N8N_WEBHOOK_URL` and `N8N_WEBHOOK_SECRET`
+- `IMAP_HOST`, `IMAP_USER`, `IMAP_PASS`
+
+Import the ready-to-run workflows from `public/n8n/` into your n8n instance:
+- `phaseguard-email-ingestion-workflow.json`
+- `phaseguard-slack-approval-workflow.json`
