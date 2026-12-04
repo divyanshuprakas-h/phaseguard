@@ -1,5 +1,5 @@
 {
-  "name": "PhaseGuard — Human Approval Callback & Slack Notification",
+  "name": "PhaseGuard - Human Approval Callback & Slack Notification",
   "nodes": [
     {
       "parameters": {

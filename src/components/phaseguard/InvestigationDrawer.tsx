@@ -254,7 +254,7 @@ export function InvestigationDrawer({
                   }`}
                 >
                   {email.extracted_financials.is_bank_change_request
-                    ? "Yes — Bank/IBAN Change"
+                    ? "Yes - Bank/IBAN Change"
                     : "No"}
                 </div>
               </div>

@@ -2,7 +2,7 @@
   "name": "phaseguard",
   "version": "1.0.0",
   "private": true,
-  "description": "PhaseGuard — Autonomous AI-Powered BEC & Vendor Impersonation Defense System",
+  "description": "PhaseGuard - Autonomous AI-Powered BEC & Vendor Impersonation Defense System",
   "scripts": {
     "dev": "next dev --turbopack",
     "build": "next build",

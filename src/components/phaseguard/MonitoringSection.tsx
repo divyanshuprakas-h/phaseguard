@@ -122,7 +122,7 @@ export function MonitoringSection({
                     <td className="px-4 py-3.5 text-xs text-gray-700">
                       {email.claimed_vendor ||
                         email.vendor_verification.matched_vendor_name ||
-                        "—"}
+                        "-"}
                     </td>
                     <td className="max-w-[260px] truncate px-4 py-3.5 text-xs font-medium text-gray-900">
                       {email.subject}

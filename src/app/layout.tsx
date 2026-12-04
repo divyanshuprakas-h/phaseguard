@@ -13,7 +13,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "PhaseGuard — Autonomous BEC & Vendor Impersonation Defense",
+  title: "PhaseGuard - Autonomous BEC & Vendor Impersonation Defense",
   description:
     "Enterprise 4-phase AI email security platform with deterministic entity disambiguation, cross-model reflection, n8n automation, Neon Postgres, and Slack alerts.",
 };
