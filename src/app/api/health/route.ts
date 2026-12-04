@@ -1,13 +1,27 @@
 import { NextResponse } from "next/server";
-import { queryRows } from "@/lib/db";
+import { countUsers, getIntegrationConfig, queryRows } from "@/lib/db";
+import { validateWebhookSecretStrength } from "@/lib/security/http";
 
 export async function GET() {
   try {
-    const [row] = await queryRows<{ now: string }>(`SELECT NOW()::text AS now`);
+    const [rows, totalUsers, cfg] = await Promise.all([
+      queryRows<{ now: string }>(`SELECT NOW()::text AS now`),
+      countUsers(),
+      getIntegrationConfig(),
+    ]);
+
+    const webhookCheck = validateWebhookSecretStrength(cfg.n8n_webhook_secret);
+    const envAdminConfigured = Boolean(
+      process.env.PHASEGUARD_ADMIN_EMAIL?.trim() &&
+        (process.env.PHASEGUARD_ADMIN_PASSWORD?.length ?? 0) >= 12
+    );
+
     return NextResponse.json({
       status: "healthy",
       database: "neon_postgres",
-      timestamp: row?.now,
+      timestamp: rows[0]?.now,
+      auth_ready: totalUsers > 0 || envAdminConfigured,
+      webhook_secret_strong: webhookCheck.valid,
       ai_gateway_configured: Boolean(
         process.env.NEON_AI_GATEWAY_BASE_URL && process.env.NEON_AI_GATEWAY_TOKEN
       ),
@@ -20,13 +34,13 @@ export async function GET() {
         ),
       },
     });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
       {
         status: "error",
-        error: err instanceof Error ? err.message : "Database check failed",
+        database: "unavailable",
       },
-      { status: 500 }
+      { status: 503 }
     );
   }
 }

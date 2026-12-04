@@ -29,6 +29,10 @@ function formatRelativeTime(iso: string): string {
   return `${Math.round(hrs / 24)}d ago`;
 }
 
+function formatMetricPct(val: number | null): string {
+  return val === null ? "N/A" : `${val.toFixed(1)}%`;
+}
+
 export function OverviewSection({
   metrics,
   recentEmails,
@@ -36,6 +40,7 @@ export function OverviewSection({
   onNavigateTab,
   onSeedSamples,
   seeding,
+  demoSeedingEnabled,
 }: {
   metrics: OverviewMetrics;
   recentEmails: EmailRecord[];
@@ -43,6 +48,7 @@ export function OverviewSection({
   onNavigateTab: (tab: "monitoring" | "approvals") => void;
   onSeedSamples: () => void;
   seeding: boolean;
+  demoSeedingEnabled: boolean;
 }) {
   const cards = [
     {
@@ -53,6 +59,7 @@ export function OverviewSection({
       icon: Mail,
       spotlight: "#18181b",
       accent: "text-gray-900",
+      isRate: false,
     },
     {
       label: "Verified Emails",
@@ -62,6 +69,7 @@ export function OverviewSection({
       icon: ShieldCheck,
       spotlight: "#059669",
       accent: "text-emerald-700",
+      isRate: false,
     },
     {
       label: "Suspicious Emails",
@@ -71,6 +79,7 @@ export function OverviewSection({
       icon: AlertTriangle,
       spotlight: "#d97706",
       accent: "text-amber-700",
+      isRate: false,
     },
     {
       label: "Quarantined Emails",
@@ -80,6 +89,7 @@ export function OverviewSection({
       icon: ShieldAlert,
       spotlight: "#dc2626",
       accent: "text-red-700",
+      isRate: false,
     },
     {
       label: "Pending Human Approvals",
@@ -89,15 +99,17 @@ export function OverviewSection({
       icon: Clock,
       spotlight: "#d97706",
       accent: "text-amber-700",
+      isRate: false,
     },
     {
-      label: "Detection Accuracy",
+      label: `Detection Accuracy (${metrics.labeled_sample_count} labeled)`,
       value: metrics.detection_accuracy,
       decimals: 1,
       suffix: "%",
       icon: CheckCircle2,
       spotlight: "#059669",
       accent: "text-gray-900",
+      isRate: true,
     },
     {
       label: "False Positive Rate",
@@ -107,6 +119,7 @@ export function OverviewSection({
       icon: Activity,
       spotlight: "#18181b",
       accent: "text-gray-900",
+      isRate: true,
     },
     {
       label: "Avg Processing Time",
@@ -116,6 +129,7 @@ export function OverviewSection({
       icon: Gauge,
       spotlight: "#18181b",
       accent: "text-gray-900",
+      isRate: false,
     },
   ];
 
@@ -130,8 +144,10 @@ export function OverviewSection({
     meta: formatRelativeTime(email.received_at),
   }));
 
+  const cm = metrics.confusion_matrix;
+
   return (
-    <FadeContent trigger="mount" duration={0.45} className="space-y-8">
+    <FadeContent trigger="mount" duration={0.45} className="space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {cards.map((card, idx) => {
           const Icon = card.icon;
@@ -153,18 +169,82 @@ export function OverviewSection({
               <div
                 className={`mt-3 text-2xl font-semibold tracking-tight ${card.accent}`}
               >
-                <CountUp
-                  to={card.value}
-                  decimals={card.decimals}
-                  suffix={card.suffix}
-                  duration={0.9}
-                  delay={idx * 0.04}
-                  trigger="load"
-                />
+                {card.value === null ? (
+                  <span className="text-lg font-medium text-gray-400">
+                    N/A (0 labeled)
+                  </span>
+                ) : (
+                  <CountUp
+                    to={card.value}
+                    decimals={card.decimals}
+                    suffix={card.suffix}
+                    duration={0.9}
+                    delay={idx * 0.04}
+                    trigger="load"
+                  />
+                )}
               </div>
             </SpotlightCard>
           );
         })}
+      </div>
+
+      {/* Evaluation & Confusion Matrix Telemetry */}
+      <div className="rounded-xl border border-gray-200 bg-white px-5 py-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
+          <div className="font-semibold text-gray-900">
+            Evaluation Reliability &amp; Confusion Matrix
+          </div>
+          <div className="text-[11px] text-gray-500">
+            Labeled: <strong>{metrics.labeled_sample_count}</strong> · Coverage:{" "}
+            <strong>{metrics.review_coverage}%</strong> · Pending-review excluded:{" "}
+            <strong>{metrics.pending_labeled_excluded}</strong>
+          </div>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-7">
+          <div>
+            <div className="text-gray-400">Precision</div>
+            <div className="mt-0.5 font-mono font-semibold text-gray-900">
+              {formatMetricPct(metrics.precision)}
+            </div>
+          </div>
+          <div>
+            <div className="text-gray-400">Recall</div>
+            <div className="mt-0.5 font-mono font-semibold text-gray-900">
+              {formatMetricPct(metrics.recall)}
+            </div>
+          </div>
+          <div>
+            <div className="text-gray-400">False Negative Rate</div>
+            <div className="mt-0.5 font-mono font-semibold text-gray-900">
+              {formatMetricPct(metrics.false_negative_rate)}
+            </div>
+          </div>
+          <div>
+            <div className="text-gray-400">True Positives</div>
+            <div className="mt-0.5 font-mono font-semibold text-emerald-700">
+              {cm.true_positives}
+            </div>
+          </div>
+          <div>
+            <div className="text-gray-400">True Negatives</div>
+            <div className="mt-0.5 font-mono font-semibold text-emerald-700">
+              {cm.true_negatives}
+            </div>
+          </div>
+          <div>
+            <div className="text-gray-400">False Positives</div>
+            <div className="mt-0.5 font-mono font-semibold text-amber-700">
+              {cm.false_positives}
+            </div>
+          </div>
+          <div>
+            <div className="text-gray-400">False Negatives</div>
+            <div className="mt-0.5 font-mono font-semibold text-red-700">
+              {cm.false_negatives}
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className="rounded-xl border border-gray-200 bg-white">
@@ -175,18 +255,18 @@ export function OverviewSection({
             </h2>
             <p className="text-xs text-gray-500">
               Latest emails evaluated across Phase 1–4. Select any event to
-              inspect cross-model forensics.
+              inspect deterministic &amp; AI forensics.
             </p>
           </div>
           <div className="flex items-center gap-2">
-            {metrics.total_emails === 0 && (
+            {demoSeedingEnabled && metrics.total_emails === 0 && (
               <button
                 type="button"
                 onClick={onSeedSamples}
                 disabled={seeding}
                 className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50"
               >
-                {seeding ? "Running Pipeline..." : "Load Evaluation Samples"}
+                {seeding ? "Running Pipeline..." : "Load Demo Samples"}
               </button>
             )}
             {metrics.pending_approvals > 0 && (
@@ -211,9 +291,8 @@ export function OverviewSection({
         <div className="p-4">
           {recentEmails.length === 0 ? (
             <div className="py-12 text-center text-sm text-gray-500">
-              No emails processed yet. Click &ldquo;Load Evaluation Samples&rdquo;
-              or &ldquo;Analyze Email&rdquo; to execute the 4-phase security
-              pipeline.
+              No emails processed yet. Use &ldquo;Analyze Email&rdquo; or
+              configure authenticated IMAP / n8n ingestion.
             </div>
           ) : (
             <AnimatedList

@@ -1,3 +1,6 @@
+import { maskIban } from "../security/iban";
+import { safeFetchOutbound } from "../security/network";
+import { redactIbansInMessage, sanitizeSafeErrorMessage } from "../security/privacy";
 import type { EmailRecord, IntegrationConfig } from "../types";
 
 export interface SlackDispatchResult {
@@ -9,7 +12,18 @@ export interface SlackDispatchResult {
   timestamp?: string;
 }
 
-function buildSlackBlocks(email: EmailRecord, titlePrefix?: string) {
+function getAppBaseUrl(): string {
+  const configured =
+    process.env.PHASEGUARD_BASE_URL?.trim() ||
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "");
+  return configured.replace(/\/$/, "");
+}
+
+function buildSlackBlocks(
+  email: EmailRecord,
+  config: IntegrationConfig,
+  titlePrefix?: string
+) {
   const badge =
     email.final_decision === "quarantined"
       ? "[QUARANTINED]"
@@ -24,14 +38,37 @@ function buildSlackBlocks(email: EmailRecord, titlePrefix?: string) {
       ? `${email.extracted_financials.currency ?? ""} ${email.extracted_financials.amount.toLocaleString()}`
       : "None extracted";
 
+  const maskedIban = email.extracted_financials.iban
+    ? maskIban(email.extracted_financials.iban)
+    : "None";
+
   const headerText = `${badge} ${email.threat_classification
     .replace(/_/g, " ")
     .toUpperCase()}`.slice(0, 150);
 
-  const sectionBody = `*Subject:* ${email.subject.slice(0, 300)}\n*Decision Reason:* ${email.decision_reason.slice(0, 2400)}`;
+  const appUrl = getAppBaseUrl();
+  const inspectLink = appUrl
+    ? `${appUrl}/?email=${encodeURIComponent(email.id)}`
+    : null;
+
+  // By default do not send raw email content or subject to Slack; only minimal alert metadata + link
+  const detailLines: string[] = [];
+  if (config.include_raw_content_in_alerts) {
+    detailLines.push(`*Subject:* ${redactIbansInMessage(email.subject).slice(0, 200)}`);
+    detailLines.push(
+      `*Decision Reason:* ${redactIbansInMessage(email.decision_reason).slice(0, 1200)}`
+    );
+  } else {
+    detailLines.push(
+      `*Summary:* ${email.threat_classification.replace(/_/g, " ")} alert (${email.domain_mismatch.status.replace(/_/g, " ")}, IBAN: ${maskedIban}).`
+    );
+  }
+  if (inspectLink) {
+    detailLines.push(`*Review in PhaseGuard (sign-in required):* <${inspectLink}|Open Case ${email.id.slice(0, 8)}>`);
+  }
 
   return {
-    text: `${titlePrefix ? `${titlePrefix} ` : ""}${badge} PhaseGuard Alert: ${email.subject}`,
+    text: `${titlePrefix ? `${titlePrefix} ` : ""}${badge} PhaseGuard Alert (Case ${email.id.slice(0, 8)}, Risk ${email.risk_score}/100)`,
     blocks: [
       {
         type: "header",
@@ -46,7 +83,7 @@ function buildSlackBlocks(email: EmailRecord, titlePrefix?: string) {
         fields: [
           {
             type: "mrkdwn",
-            text: `*Sender:*\n\`${email.sender_email}\``,
+            text: `*Sender Domain:*\n\`${email.sender_domain}\``,
           },
           {
             type: "mrkdwn",
@@ -66,7 +103,7 @@ function buildSlackBlocks(email: EmailRecord, titlePrefix?: string) {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: sectionBody,
+          text: detailLines.join("\n"),
         },
       },
       {
@@ -74,13 +111,15 @@ function buildSlackBlocks(email: EmailRecord, titlePrefix?: string) {
         elements: [
           {
             type: "mrkdwn",
-            text: `Domain Status: \`${email.domain_mismatch.status}\` | IBAN Status: \`${email.iban_mismatch.status}\` | Email ID: \`${email.id}\``,
+            text: `Domain: \`${email.domain_mismatch.status}\` | IBAN: \`${email.iban_mismatch.status}\` | Case ID: \`${email.id}\``,
           },
         ],
       },
     ],
   };
 }
+
+const SLACK_ALLOWED_HOST_SUFFIXES = ["hooks.slack.com", "hooks.slack-gov.com"];
 
 export async function sendSlackAlert(
   email: EmailRecord,
@@ -100,23 +139,26 @@ export async function sendSlackAlert(
     };
   }
 
-  const payload = buildSlackBlocks(email, titlePrefix);
+  const payload = buildSlackBlocks(email, config, titlePrefix);
 
   try {
     if (webhookUrl) {
-      const res = await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      const res = await safeFetchOutbound(
+        webhookUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+        { allowedHostSuffixes: SLACK_ALLOWED_HOST_SUFFIXES, timeoutMs: 8000 }
+      );
       if (!res.ok) {
-        const body = await res.text().catch(() => "");
         return {
           attempted: true,
           delivered: false,
           channel,
           status: "error",
-          error: `Slack webhook HTTP ${res.status}: ${body.slice(0, 120)}`,
+          error: `Slack webhook HTTP ${res.status}`,
           timestamp: new Date().toISOString(),
         };
       }
@@ -129,17 +171,21 @@ export async function sendSlackAlert(
       };
     }
 
-    const res = await fetch("https://slack.com/api/chat.postMessage", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${botToken}`,
+    const res = await safeFetchOutbound(
+      "https://slack.com/api/chat.postMessage",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${botToken}`,
+        },
+        body: JSON.stringify({
+          channel,
+          ...payload,
+        }),
       },
-      body: JSON.stringify({
-        channel,
-        ...payload,
-      }),
-    });
+      { allowedHostSuffixes: ["slack.com"], timeoutMs: 8000 }
+    );
     const data = (await res.json()) as { ok?: boolean; error?: string };
     if (!data.ok) {
       return {
@@ -164,7 +210,7 @@ export async function sendSlackAlert(
       delivered: false,
       channel,
       status: "error",
-      error: err instanceof Error ? err.message : "Slack request failed",
+      error: sanitizeSafeErrorMessage(err, "Slack request failed"),
       timestamp: new Date().toISOString(),
     };
   }
@@ -193,11 +239,15 @@ export async function sendSlackTestMessage(
 
   try {
     if (webhookUrl) {
-      const res = await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(testPayload),
-      });
+      const res = await safeFetchOutbound(
+        webhookUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(testPayload),
+        },
+        { allowedHostSuffixes: SLACK_ALLOWED_HOST_SUFFIXES, timeoutMs: 8000 }
+      );
       if (!res.ok) {
         return {
           attempted: true,
@@ -217,14 +267,18 @@ export async function sendSlackTestMessage(
       };
     }
 
-    const res = await fetch("https://slack.com/api/chat.postMessage", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${botToken}`,
+    const res = await safeFetchOutbound(
+      "https://slack.com/api/chat.postMessage",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${botToken}`,
+        },
+        body: JSON.stringify({ channel, ...testPayload }),
       },
-      body: JSON.stringify({ channel, ...testPayload }),
-    });
+      { allowedHostSuffixes: ["slack.com"], timeoutMs: 8000 }
+    );
     const data = (await res.json()) as { ok?: boolean; error?: string };
     return {
       attempted: true,
@@ -240,7 +294,7 @@ export async function sendSlackTestMessage(
       delivered: false,
       channel,
       status: "error",
-      error: err instanceof Error ? err.message : "Failed",
+      error: sanitizeSafeErrorMessage(err, "Slack connectivity test failed"),
       timestamp: new Date().toISOString(),
     };
   }

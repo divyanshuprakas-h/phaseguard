@@ -9,7 +9,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/*.test.ts"
+    "test": "node --import ./tests/register-ts-resolver.mjs --experimental-strip-types --test tests/*.test.ts"
   },
   "dependencies": {
     "@hugeicons/core-free-icons": "^4.4.0",

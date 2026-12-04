@@ -1,4 +1,5 @@
 import { listExecutives, listVendors } from "../db";
+import { inspectAttachmentMetadata } from "../security/attachments";
 import {
   FREE_WEBMAIL_DOMAINS,
   computeNameSimilarity,
@@ -6,11 +7,15 @@ import {
   hasNonAsciiHomoglyph,
   isApprovedDomainMatch,
 } from "../security/domains";
-import { normalizeIban, validateIbanChecksum } from "../security/iban";
+import { maskIban, normalizeIban, validateIbanChecksum } from "../security/iban";
+import { inspectEmailUrlsStatic } from "../security/urls";
 import type {
+  AttachmentInspectionResult,
   DomainMismatchResult,
   ExecutiveRecord,
   IbanMismatchResult,
+  IncomingEmailInput,
+  UrlInspectionResult,
   VendorRecord,
   VendorVerificationResult,
 } from "../types";
@@ -21,6 +26,8 @@ export interface Phase2Result {
   vendor_verification: VendorVerificationResult;
   domain_mismatch: DomainMismatchResult;
   iban_mismatch: IbanMismatchResult;
+  urls_inspected: UrlInspectionResult;
+  attachments_metadata: AttachmentInspectionResult;
   deterministic_flags: string[];
 }
 
@@ -32,18 +39,15 @@ function matchVendorDeterministically(
   matchType: VendorVerificationResult["match_type"];
   confidence: number;
 } {
-  // 1. Exact approved domain match wins immediately
   for (const v of vendors) {
     if (isApprovedDomainMatch(phase1.sender_domain, v.approved_domains)) {
       return { vendor: v, matchType: "exact_domain", confidence: 1.0 };
     }
   }
 
-  // 2. Claimed vendor name, display name, primary contact, or subject/body alias match
-  const candidates = [
-    phase1.claimed_vendor,
-    phase1.sender_name,
-  ].filter((s) => s && s.trim().length > 1);
+  const candidates = [phase1.claimed_vendor, phase1.sender_name].filter(
+    (s) => s && s.trim().length > 1
+  );
 
   let bestVendor: VendorRecord | null = null;
   let bestScore = 0;
@@ -85,7 +89,6 @@ function matchVendorDeterministically(
     };
   }
 
-  // 3. Lookalike domain similarity fallback (even if sender omitted company name)
   const closest = findClosestApprovedDomain(phase1.sender_domain, vendors);
   if (
     closest.vendor &&
@@ -169,7 +172,8 @@ function detectExecutiveImpersonation(
 }
 
 export async function runPhase2EntityDisambiguation(
-  phase1: Phase1Result
+  phase1: Phase1Result,
+  input?: Pick<IncomingEmailInput, "subject" | "body_text" | "html_body" | "attachments">
 ): Promise<Phase2Result> {
   const [vendors, executives] = await Promise.all([
     listVendors(),
@@ -198,7 +202,6 @@ export async function runPhase2EntityDisambiguation(
       phase1.reply_to_domain !== phase1.sender_domain
   );
 
-  // Domain mismatch evaluation
   let domainMismatch: DomainMismatchResult;
   if (vendor) {
     const domainVerified = isApprovedDomainMatch(
@@ -306,11 +309,11 @@ export async function runPhase2EntityDisambiguation(
       auth_failures: authFailures,
       details: isCloseToKnown
         ? `Domain ${phase1.sender_domain} closely mimics known vendor domain ${closestAny.approvedDomain}.`
-        : `Sender domain ${phase1.sender_domain} does not belong to any registered vendor in the Neon database.`,
+        : `Sender domain ${phase1.sender_domain} does not belong to any registered vendor in the database.`,
     };
   }
 
-  // IBAN verification
+  // IBAN verification (mask full IBANs in detail strings for privacy)
   const rawIban = phase1.extracted_financials.iban;
   let ibanMismatch: IbanMismatchResult;
   if (!rawIban) {
@@ -318,11 +321,12 @@ export async function runPhase2EntityDisambiguation(
       status: "no_iban_present",
       extracted_iban: null,
       checksum_valid: null,
-      verified_ibans: vendor?.verified_ibans ?? [],
+      verified_ibans: vendor?.verified_ibans.map(maskIban) ?? [],
       details: "No IBAN account identifier extracted from email body or subject.",
     };
   } else {
     const normIban = normalizeIban(rawIban);
+    const maskedExtracted = maskIban(normIban);
     const checksumValid = validateIbanChecksum(normIban);
     const verifiedList = (vendor?.verified_ibans ?? []).map(normalizeIban);
 
@@ -331,24 +335,24 @@ export async function runPhase2EntityDisambiguation(
         status: "invalid_iban_checksum",
         extracted_iban: normIban,
         checksum_valid: false,
-        verified_ibans: vendor?.verified_ibans ?? [],
-        details: `Extracted IBAN ${normIban} fails ISO 7064 Mod-97 checksum validation.`,
+        verified_ibans: vendor?.verified_ibans.map(maskIban) ?? [],
+        details: `Extracted IBAN ${maskedExtracted} fails ISO 7064 Mod-97 checksum validation.`,
       };
     } else if (vendor && verifiedList.length > 0 && verifiedList.includes(normIban)) {
       ibanMismatch = {
         status: "verified_iban_match",
         extracted_iban: normIban,
         checksum_valid: true,
-        verified_ibans: vendor.verified_ibans,
-        details: `Extracted IBAN ${normIban} passes Mod-97 checksum and matches ${vendor.name}'s verified IBAN on file.`,
+        verified_ibans: vendor.verified_ibans.map(maskIban),
+        details: `Extracted IBAN ${maskedExtracted} passes Mod-97 checksum and matches ${vendor.name}'s verified IBAN on file.`,
       };
     } else if (vendor && verifiedList.length > 0) {
       ibanMismatch = {
         status: "iban_mismatch",
         extracted_iban: normIban,
         checksum_valid: true,
-        verified_ibans: vendor.verified_ibans,
-        details: `CRITICAL: Extracted IBAN ${normIban} does NOT match ${vendor.name}'s verified IBANs (${vendor.verified_ibans.join(", ")}).`,
+        verified_ibans: vendor.verified_ibans.map(maskIban),
+        details: `CRITICAL: Extracted IBAN ${maskedExtracted} does NOT match ${vendor.name}'s verified IBAN(s) on file.`,
       };
     } else if (vendor) {
       ibanMismatch = {
@@ -356,7 +360,7 @@ export async function runPhase2EntityDisambiguation(
         extracted_iban: normIban,
         checksum_valid: true,
         verified_ibans: [],
-        details: `Valid IBAN ${normIban} supplied for ${vendor.name}, which has no verified IBANs registered yet. Escalating for manual verification.`,
+        details: `Valid IBAN ${maskedExtracted} supplied for ${vendor.name}, which has no verified IBANs registered yet. Escalating for manual verification.`,
       };
     } else {
       ibanMismatch = {
@@ -364,10 +368,18 @@ export async function runPhase2EntityDisambiguation(
         extracted_iban: normIban,
         checksum_valid: true,
         verified_ibans: [],
-        details: `Valid IBAN ${normIban} supplied by an unregistered or unverified sender.`,
+        details: `Valid IBAN ${maskedExtracted} supplied by an unregistered or unverified sender.`,
       };
     }
   }
+
+  const urlsInspected = inspectEmailUrlsStatic(
+    input?.subject ?? "",
+    input?.body_text ?? "",
+    input?.html_body,
+    vendors
+  );
+  const attachmentsMetadata = inspectAttachmentMetadata(input?.attachments);
 
   const amountExceedsAutoLimit = Boolean(
     vendor &&
@@ -384,10 +396,9 @@ export async function runPhase2EntityDisambiguation(
     domainMismatch.status === "homoglyph_attack"
   ) {
     deterministicFlags.push("LOOKALIKE_DOMAIN");
-  } else if (
-    domainMismatch.status === "free_webmail_impersonation" ||
-    domainMismatch.status === "unauthorized_domain"
-  ) {
+  } else if (domainMismatch.status === "free_webmail_impersonation") {
+    deterministicFlags.push("FREE_WEBMAIL_IMPERSONATION");
+  } else if (domainMismatch.status === "unauthorized_domain") {
     deterministicFlags.push("UNAUTHORIZED_VENDOR_DOMAIN");
   }
   if (replyToMismatch) {
@@ -395,6 +406,11 @@ export async function runPhase2EntityDisambiguation(
   }
   if (authFailures.length > 0) {
     deterministicFlags.push(`AUTH_FAILURE:${authFailures.join(",")}`);
+  }
+  if (
+    phase1.auth_results.verification_source !== "gateway_verified"
+  ) {
+    deterministicFlags.push("AUTH_NOT_GATEWAY_VERIFIED");
   }
   if (ibanMismatch.status === "iban_mismatch") {
     deterministicFlags.push("IBAN_MISMATCH");
@@ -404,6 +420,12 @@ export async function runPhase2EntityDisambiguation(
   if (amountExceedsAutoLimit) {
     deterministicFlags.push("EXCEEDS_VENDOR_AUTO_APPROVAL_LIMIT");
   }
+  if (urlsInspected.high_risk_count > 0) {
+    deterministicFlags.push("HIGH_RISK_LINK_DETECTED");
+  }
+  if (attachmentsMetadata.high_risk_count > 0) {
+    deterministicFlags.push("HIGH_RISK_ATTACHMENT_METADATA");
+  }
 
   const vendorVerification: VendorVerificationResult = {
     matched: Boolean(vendor),
@@ -412,7 +434,7 @@ export async function runPhase2EntityDisambiguation(
     matched_vendor_name: vendor?.name ?? null,
     confidence,
     approved_domains: vendor?.approved_domains ?? [],
-    verified_ibans: vendor?.verified_ibans ?? [],
+    verified_ibans: vendor?.verified_ibans.map(maskIban) ?? [],
     amount_exceeds_auto_limit: amountExceedsAutoLimit,
     max_auto_approve_amount: vendor?.max_auto_approve_amount ?? null,
     executive_impersonation: execImpersonation,
@@ -423,6 +445,8 @@ export async function runPhase2EntityDisambiguation(
     vendor_verification: vendorVerification,
     domain_mismatch: domainMismatch,
     iban_mismatch: ibanMismatch,
+    urls_inspected: urlsInspected,
+    attachments_metadata: attachmentsMetadata,
     deterministic_flags: deterministicFlags,
   };
 }

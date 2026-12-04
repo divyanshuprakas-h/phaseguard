@@ -1,23 +1,26 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, Clock, Eye, ShieldAlert, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, Eye, Lock, ShieldAlert, XCircle } from "lucide-react";
 import FadeContent from "@/components/FadeContent";
 import SpotlightCard from "@/components/SpotlightCard";
 import StarBorder from "@/components/StarBorder";
-import type { EmailRecord } from "@/lib/types";
+import type { AuthUser, EmailRecord } from "@/lib/types";
 import { DecisionBadge, RiskBadge } from "./StatusBadge";
 
 export function ApprovalCenterSection({
+  currentUser,
+  canApprove,
   pendingEmails,
   onSelectEmail,
   onRefresh,
 }: {
+  currentUser: AuthUser;
+  canApprove: boolean;
   pendingEmails: EmailRecord[];
   onSelectEmail: (email: EmailRecord) => void;
   onRefresh: () => Promise<void>;
 }) {
-  const [reviewer, setReviewer] = useState("Finance Security Officer");
   const [notesById, setNotesById] = useState<Record<string, string>>({});
   const [trustIbanById, setTrustIbanById] = useState<Record<string, boolean>>(
     {}
@@ -29,6 +32,7 @@ export function ApprovalCenterSection({
     email: EmailRecord,
     action: "approve" | "reject"
   ) => {
+    if (!canApprove) return;
     setBusyId(email.id);
     setFeedback(null);
     try {
@@ -37,7 +41,6 @@ export function ApprovalCenterSection({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action,
-          reviewer,
           note: notesById[email.id] ?? "",
           trust_new_iban: Boolean(trustIbanById[email.id]),
         }),
@@ -48,12 +51,13 @@ export function ApprovalCenterSection({
       }
       setFeedback(
         action === "approve"
-          ? `Approved & released "${email.subject}". Audit log recorded.`
-          : `Rejected & quarantined "${email.subject}". Threat audit logged.`
+          ? `Approved & released "${email.subject}". Audit log recorded for ${currentUser.email}.`
+          : `Rejected & quarantined "${email.subject}". Threat audit logged for ${currentUser.email}.`
       );
       await onRefresh();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Failed to submit decision");
+      await onRefresh();
     } finally {
       setBusyId(null);
     }
@@ -70,20 +74,31 @@ export function ApprovalCenterSection({
             </h2>
             <p className="text-xs text-gray-500">
               High-value transactions, cross-model disagreements, and unverified
-              entities awaiting manual authorization.
+              entities awaiting atomic approver authorization.
             </p>
           </div>
         </div>
-        <label className="flex items-center gap-2 text-xs text-gray-600">
-          <span>Reviewer:</span>
-          <input
-            type="text"
-            value={reviewer}
-            onChange={(e) => setReviewer(e.target.value)}
-            className="rounded-lg border border-gray-200 px-2.5 py-1 text-xs text-gray-900"
-          />
-        </label>
+        <div className="flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-1.5 text-xs text-gray-700">
+          <Lock className="h-3.5 w-3.5 text-gray-500" />
+          <span>
+            Authenticated Actor:{" "}
+            <strong className="font-medium text-gray-900">
+              {currentUser.name}
+            </strong>{" "}
+            <span className="font-mono text-[11px] text-gray-500">
+              ({currentUser.role})
+            </span>
+          </span>
+        </div>
       </div>
+
+      {!canApprove && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          Read-only queue: your role (<code>{currentUser.role}</code>) cannot
+          approve or reject pending items. Sign in as an <code>approver</code>{" "}
+          or <code>security_admin</code> to release or quarantine.
+        </div>
+      )}
 
       {feedback && (
         <div className="rounded-xl border border-gray-200 bg-white px-4 py-3 text-xs font-medium text-gray-800">
@@ -98,8 +113,8 @@ export function ApprovalCenterSection({
             Approval queue is clear
           </p>
           <p className="mt-1 text-xs text-gray-500">
-            All incoming emails have either cleared autonomous verification or
-            been quarantined.
+            All incoming emails have either cleared verification or been
+            quarantined.
           </p>
         </div>
       ) : (
@@ -169,70 +184,73 @@ export function ApprovalCenterSection({
                   </div>
                 </div>
 
-                <div className="mt-4 flex flex-col gap-3 border-t border-gray-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center">
-                    <input
-                      type="text"
-                      placeholder="Audit note (e.g. Verified via out-of-band phone callback)..."
-                      value={notesById[email.id] ?? ""}
-                      onChange={(e) =>
-                        setNotesById({
-                          ...notesById,
-                          [email.id]: e.target.value,
-                        })
-                      }
-                      className="w-full rounded-lg border border-gray-200 px-3 py-2 text-xs text-gray-900 sm:max-w-md"
-                    />
-                    {email.matched_vendor_id &&
-                      email.extracted_financials.iban &&
-                      email.extracted_financials.iban_valid_checksum &&
-                      (email.iban_mismatch.status === "iban_mismatch" ||
-                        email.iban_mismatch.status === "unverified_vendor_iban") && (
-                        <label className="flex items-center gap-1.5 text-xs text-gray-600">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(trustIbanById[email.id])}
-                            onChange={(e) =>
-                              setTrustIbanById({
-                                ...trustIbanById,
-                                [email.id]: e.target.checked,
-                              })
-                            }
-                          />
-                          Trust IBAN on vendor
-                        </label>
-                      )}
-                  </div>
+                {canApprove && (
+                  <div className="mt-4 flex flex-col gap-3 border-t border-gray-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center">
+                      <input
+                        type="text"
+                        placeholder="Audit note (e.g. Verified via out-of-band phone callback)..."
+                        value={notesById[email.id] ?? ""}
+                        onChange={(e) =>
+                          setNotesById({
+                            ...notesById,
+                            [email.id]: e.target.value,
+                          })
+                        }
+                        className="w-full rounded-lg border border-gray-200 px-3 py-2 text-xs text-gray-900 sm:max-w-md"
+                      />
+                      {email.matched_vendor_id &&
+                        email.extracted_financials.iban &&
+                        email.extracted_financials.iban_valid_checksum &&
+                        (email.iban_mismatch.status === "iban_mismatch" ||
+                          email.iban_mismatch.status ===
+                            "unverified_vendor_iban") && (
+                          <label className="flex items-center gap-1.5 text-xs text-gray-600">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(trustIbanById[email.id])}
+                              onChange={(e) =>
+                                setTrustIbanById({
+                                  ...trustIbanById,
+                                  [email.id]: e.target.checked,
+                                })
+                              }
+                            />
+                            Trust IBAN on vendor
+                          </label>
+                        )}
+                    </div>
 
-                  <div className="flex shrink-0 items-center gap-2.5">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleDecision(email, "reject")}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                      Reject & Quarantine
-                    </button>
+                    <div className="flex shrink-0 items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleDecision(email, "reject")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-100 disabled:opacity-50"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        Reject &amp; Quarantine
+                      </button>
 
-                    <StarBorder
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleDecision(email, "approve")}
-                      theme="light"
-                      color="#059669"
-                      backgroundColor="#ecfdf5"
-                      textColor="#047857"
-                      borderColor="#a7f3d0"
-                      radius={8}
-                      className="!px-3.5 !py-2 text-xs font-medium"
-                    >
-                      <ShieldAlert className="hidden" />
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Approve & Release
-                    </StarBorder>
+                      <StarBorder
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleDecision(email, "approve")}
+                        theme="light"
+                        color="#059669"
+                        backgroundColor="#ecfdf5"
+                        textColor="#047857"
+                        borderColor="#a7f3d0"
+                        radius={8}
+                        className="!px-3.5 !py-2 text-xs font-medium"
+                      >
+                        <ShieldAlert className="hidden" />
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Approve &amp; Release
+                      </StarBorder>
+                    </div>
                   </div>
-                </div>
+                )}
               </SpotlightCard>
             );
           })}

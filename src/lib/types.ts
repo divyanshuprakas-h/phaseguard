@@ -1,5 +1,18 @@
 export type RiskLevel = "low" | "medium" | "high" | "critical";
 
+export type UserRole = "security_admin" | "security_analyst" | "approver";
+
+export interface AuthUser {
+  id: string;
+  tenant_id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  is_approved: boolean;
+  is_active: boolean;
+  created_at: string;
+}
+
 export type ProcessingStatus =
   | "queued"
   | "processing"
@@ -29,10 +42,68 @@ export type HumanReviewStatus =
   | "approved"
   | "rejected";
 
+export type AuthEvidenceSource =
+  | "gateway_verified"
+  | "scanner_supplied"
+  | "unverified_manual"
+  | "not_available";
+
 export interface AuthResults {
-  spf: "pass" | "fail" | "softfail" | "neutral" | "none";
-  dkim: "pass" | "fail" | "none";
-  dmarc: "pass" | "fail" | "none";
+  spf: "pass" | "fail" | "softfail" | "neutral" | "none" | "unverified";
+  dkim: "pass" | "fail" | "none" | "unverified";
+  dmarc: "pass" | "fail" | "none" | "unverified";
+  verification_source?: AuthEvidenceSource;
+  trusted_gateway_host?: string | null;
+  note?: string;
+}
+
+export interface UrlInspectionItem {
+  url: string;
+  domain: string;
+  flags: string[];
+  risk: RiskLevel;
+  matched_vendor_domain: string | null;
+}
+
+export interface UrlInspectionResult {
+  total_urls: number;
+  urls: UrlInspectionItem[];
+  high_risk_count: number;
+  external_reputation_status: "unavailable_not_configured";
+  summary: string;
+}
+
+export interface AttachmentInput {
+  filename: string;
+  content_type?: string;
+  size_bytes?: number;
+}
+
+export interface AttachmentInspectionItem {
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  extension: string;
+  flags: string[];
+  risk: RiskLevel;
+}
+
+export interface AttachmentInspectionResult {
+  total_attachments: number;
+  attachments: AttachmentInspectionItem[];
+  high_risk_count: number;
+  malware_scan_status: "unavailable_not_configured";
+  summary: string;
+}
+
+export interface InspectionCoverage {
+  body_text_inspected: boolean;
+  headers_inspected: boolean;
+  auth_evidence_status: AuthEvidenceSource;
+  links_extracted_count: number;
+  attachments_checked_count: number;
+  external_url_reputation: "unavailable_not_configured";
+  malware_engine: "unavailable_not_configured";
 }
 
 export interface VendorRecord {
@@ -145,10 +216,16 @@ export interface IbanMismatchResult {
   details: string;
 }
 
+export type CrossModelStatus =
+  | "independent_live"
+  | "single_provider_or_same_family"
+  | "deterministic_fallback";
+
 export interface ModelBAudit {
   provider: string;
   model: string;
   mode: "live_llm" | "deterministic_fallback";
+  cross_model_status?: CrossModelStatus;
   fallback_reason?: string;
   agrees_with_model_a: boolean;
   audit_verdict: FinalDecision;
@@ -183,6 +260,7 @@ export interface PolicyActionsResult {
 
 export interface EmailRecord {
   id: string;
+  tenant_id?: string;
   message_id: string;
   content_hash: string;
   sender_name: string;
@@ -210,8 +288,12 @@ export interface EmailRecord {
   iban_mismatch: IbanMismatchResult;
   model_b_audit: ModelBAudit;
   policy_actions: PolicyActionsResult;
+  urls_inspected?: UrlInspectionResult;
+  attachments_metadata?: AttachmentInspectionResult;
+  inspection_coverage?: InspectionCoverage;
   human_review_status: HumanReviewStatus;
   human_reviewer: string;
+  human_reviewer_id?: string | null;
   human_review_note: string;
   human_reviewed_at: string | null;
   ground_truth_label: "legitimate" | "threat" | null;
@@ -220,14 +302,27 @@ export interface EmailRecord {
   updated_at: string;
 }
 
+export interface ConfusionMatrixCounts {
+  true_positives: number;
+  false_positives: number;
+  true_negatives: number;
+  false_negatives: number;
+}
+
 export interface OverviewMetrics {
   total_emails: number;
   verified_emails: number;
   suspicious_emails: number;
   quarantined_emails: number;
   pending_approvals: number;
-  detection_accuracy: number;
-  false_positive_rate: number;
+  detection_accuracy: number | null;
+  false_positive_rate: number | null;
+  false_negative_rate: number | null;
+  precision: number | null;
+  recall: number | null;
+  confusion_matrix: ConfusionMatrixCounts;
+  pending_labeled_excluded: number;
+  review_coverage: number;
   avg_processing_time_ms: number;
   labeled_sample_count: number;
 }
@@ -238,8 +333,12 @@ export interface IncomingEmailInput {
   sender_email: string;
   reply_to_email?: string;
   auth_results?: Partial<AuthResults>;
+  auth_evidence_mode?: AuthEvidenceSource;
+  raw_headers?: Record<string, string>;
   subject: string;
   body_text: string;
+  html_body?: string;
+  attachments?: AttachmentInput[];
   received_at?: string;
   source?: string;
   ground_truth_label?: "legitimate" | "threat" | null;
@@ -259,4 +358,8 @@ export interface IntegrationConfig {
   model_a: string;
   model_b: string;
   auto_quarantine_threshold: number;
+  include_raw_content_in_alerts: boolean;
+  retention_days: number;
+  trusted_auth_gateway_hosts: string[];
+  n8n_trust_gateway_auth: boolean;
 }

@@ -20,8 +20,10 @@ interface IntegrationsApiResponse {
     slack_webhook_configured: boolean;
     slack_webhook_preview: string;
     slack_channel: string;
-    n8n_webhook_url: string;
+    n8n_webhook_configured: boolean;
+    n8n_webhook_preview: string;
     n8n_webhook_secret_configured: boolean;
+    n8n_webhook_secret_strong: boolean;
     imap_host: string;
     imap_port: number;
     imap_secure: boolean;
@@ -31,6 +33,10 @@ interface IntegrationsApiResponse {
     model_a: string;
     model_b: string;
     auto_quarantine_threshold: number;
+    include_raw_content_in_alerts: boolean;
+    retention_days: number;
+    trusted_auth_gateway_hosts: string[];
+    n8n_trust_gateway_auth: boolean;
   };
   environment_capabilities: {
     neon_postgres: boolean;
@@ -61,6 +67,10 @@ export function IntegrationsSection({
   const [modelA, setModelA] = useState("gpt-4o-mini");
   const [modelB, setModelB] = useState("claude-sonnet-4-6");
   const [threshold, setThreshold] = useState("75");
+  const [includeRawAlerts, setIncludeRawAlerts] = useState(false);
+  const [retentionDays, setRetentionDays] = useState("90");
+  const [trustedGatewayHosts, setTrustedGatewayHosts] = useState("");
+  const [n8nTrustGatewayAuth, setN8nTrustGatewayAuth] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [testingSlack, setTestingSlack] = useState(false);
@@ -74,7 +84,8 @@ export function IntegrationsSection({
     setData(json);
     setSlackUrl("");
     setSlackChannel(json.config.slack_channel || "#security-alerts");
-    setN8nUrl(json.config.n8n_webhook_url || "");
+    setN8nUrl("");
+    setN8nSecret("");
     setImapHost(json.config.imap_host || "");
     setImapPort(String(json.config.imap_port || 993));
     setImapSecure(Boolean(json.config.imap_secure));
@@ -83,6 +94,12 @@ export function IntegrationsSection({
     setModelA(json.config.model_a || "gpt-4o-mini");
     setModelB(json.config.model_b || "claude-sonnet-4-6");
     setThreshold(String(json.config.auto_quarantine_threshold || 75));
+    setIncludeRawAlerts(Boolean(json.config.include_raw_content_in_alerts));
+    setRetentionDays(String(json.config.retention_days || 90));
+    setTrustedGatewayHosts(
+      (json.config.trusted_auth_gateway_hosts ?? []).join(", ")
+    );
+    setN8nTrustGatewayAuth(Boolean(json.config.n8n_trust_gateway_auth));
   };
 
   useEffect(() => {
@@ -100,8 +117,8 @@ export function IntegrationsSection({
         body: JSON.stringify({
           slack_webhook_url: slackUrl.trim() || undefined,
           slack_channel: slackChannel,
-          n8n_webhook_url: n8nUrl,
-          n8n_webhook_secret: n8nSecret || undefined,
+          n8n_webhook_url: n8nUrl.trim() || undefined,
+          n8n_webhook_secret: n8nSecret.trim() || undefined,
           imap_host: imapHost,
           imap_port: Number(imapPort || 993),
           imap_secure: imapSecure,
@@ -111,11 +128,21 @@ export function IntegrationsSection({
           model_a: modelA,
           model_b: modelB,
           auto_quarantine_threshold: Number(threshold || 75),
+          include_raw_content_in_alerts: includeRawAlerts,
+          retention_days: Number(retentionDays || 90),
+          trusted_auth_gateway_hosts: trustedGatewayHosts
+            .split(",")
+            .map((h) => h.trim().toLowerCase())
+            .filter(Boolean),
+          n8n_trust_gateway_auth: n8nTrustGatewayAuth,
         }),
       });
-      if (!res.ok) throw new Error("Failed to save integration configuration");
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || "Failed to save integration configuration");
+      }
       await loadConfig();
-      setStatusMsg("Configuration persisted to Neon Postgres.");
+      setStatusMsg("Security & integration settings saved.");
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Save failed");
     } finally {
@@ -163,10 +190,11 @@ export function IntegrationsSection({
   };
 
   const caps = data?.environment_capabilities;
+  const multiDirectProviders =
+    [caps?.openai, caps?.anthropic, caps?.gemini].filter(Boolean).length >= 2;
 
   return (
     <FadeContent trigger="mount" duration={0.4} className="space-y-6">
-      {/* Live Stack Status */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <SpotlightCard
           theme="light"
@@ -195,11 +223,11 @@ export function IntegrationsSection({
             <Cpu className="h-4 w-4 text-gray-500" />
           </div>
           <div className="mt-2 text-sm font-semibold text-gray-900">
-            {caps?.openai || caps?.anthropic || caps?.gemini
-              ? "Direct LLM Keys Active"
+            {multiDirectProviders
+              ? "Independent Providers Active"
               : caps?.neon_ai_gateway
-              ? "Neon Gateway + Fallback Ready"
-              : "Deterministic Engine Active"}
+              ? "Single Gateway + Deterministic"
+              : "Deterministic Engine Only"}
           </div>
         </SpotlightCard>
 
@@ -210,13 +238,13 @@ export function IntegrationsSection({
           className="!rounded-xl !border !border-gray-200 !bg-white !p-4 !shadow-none"
         >
           <div className="flex items-center justify-between text-xs text-gray-500">
-            <span>Slack Security Alerts</span>
+            <span>Webhook Secret Posture</span>
             <Send className="h-4 w-4 text-gray-500" />
           </div>
           <div className="mt-2 text-sm font-semibold text-gray-900">
-            {data?.config.slack_webhook_configured || caps?.slack_bot_token
-              ? `Configured (${data?.config.slack_channel})`
-              : "Awaiting Webhook URL"}
+            {data?.config.n8n_webhook_secret_strong
+              ? "Strong Secret Active"
+              : "Action Needed (>= 32 chars)"}
           </div>
         </SpotlightCard>
 
@@ -227,14 +255,13 @@ export function IntegrationsSection({
           className="!rounded-xl !border !border-gray-200 !bg-white !p-4 !shadow-none"
         >
           <div className="flex items-center justify-between text-xs text-gray-500">
-            <span>React Bits Registry</span>
+            <span>Alert Privacy Mode</span>
             <Workflow className="h-4 w-4 text-gray-500" />
           </div>
           <div className="mt-2 text-sm font-semibold text-gray-900">
-            @react-bits Connected
-          </div>
-          <div className="mt-0.5 text-[11px] text-gray-500">
-            9 live components from reactbits.dev
+            {data?.config.include_raw_content_in_alerts
+              ? "Full Metadata Opt-In"
+              : "Minimal Alerts (Redacted)"}
           </div>
         </SpotlightCard>
       </div>
@@ -245,7 +272,6 @@ export function IntegrationsSection({
         </div>
       )}
 
-      {/* Configuration Form */}
       <form
         onSubmit={handleSave}
         className="space-y-6 rounded-xl border border-gray-200 bg-white p-6"
@@ -253,10 +279,11 @@ export function IntegrationsSection({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-4">
           <div>
             <h3 className="text-sm font-semibold text-gray-900">
-              Automation, Slack, IMAP & Cross-Model Settings
+              Automation, Slack, IMAP, Gateway &amp; Privacy Settings
             </h3>
             <p className="text-xs text-gray-500">
-              Runtime overrides stored in Neon Postgres alongside `.env.local`.
+              Secrets and webhook URLs are write-only and SSRF-validated before
+              persisting.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -292,14 +319,13 @@ export function IntegrationsSection({
         </div>
 
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-          {/* Slack & n8n */}
           <div className="space-y-3 text-xs">
             <h4 className="font-semibold text-gray-800">
-              Slack & n8n Webhook Dispatch
+              Slack &amp; n8n Webhook Dispatch (HTTPS Only)
             </h4>
             <label className="block">
               <span className="mb-1 block text-gray-600">
-                Slack Incoming Webhook URL
+                Slack Incoming Webhook URL (hooks.slack.com)
               </span>
               <input
                 type="password"
@@ -327,8 +353,12 @@ export function IntegrationsSection({
                 Outbound n8n Webhook URL
               </span>
               <input
-                type="text"
-                placeholder="https://your-n8n.example/webhook/phaseguard-events"
+                type="password"
+                placeholder={
+                  data?.config.n8n_webhook_configured
+                    ? `${data.config.n8n_webhook_preview} (configured)`
+                    : "https://your-n8n.example/webhook/phaseguard-events"
+                }
                 value={n8nUrl}
                 onChange={(e) => setN8nUrl(e.target.value)}
                 className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
@@ -336,26 +366,36 @@ export function IntegrationsSection({
             </label>
             <label className="block">
               <span className="mb-1 block text-gray-600">
-                n8n Shared Secret Header (`x-phaseguard-secret`)
+                n8n Shared Secret (&ge; 32 chars, no defaults)
               </span>
               <input
                 type="password"
                 placeholder={
                   data?.config.n8n_webhook_secret_configured
-                    ? "•••••••• (configured)"
-                    : "Enter shared secret"
+                    ? data.config.n8n_webhook_secret_strong
+                      ? "•••••••• (strong secret configured)"
+                      : "Replace weak/default secret (>= 32 chars)"
+                    : "Enter random >= 32 char secret"
                 }
                 value={n8nSecret}
                 onChange={(e) => setN8nSecret(e.target.value)}
                 className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
               />
             </label>
+            <label className="flex items-center gap-2 pt-1 text-gray-700">
+              <input
+                type="checkbox"
+                checked={includeRawAlerts}
+                onChange={(e) => setIncludeRawAlerts(e.target.checked)}
+              />
+              Include email subject &amp; decision text in Slack/n8n alerts (off
+              by default for privacy)
+            </label>
           </div>
 
-          {/* IMAP & Models */}
           <div className="space-y-3 text-xs">
             <h4 className="font-semibold text-gray-800">
-              IMAP Mailbox & Cross-Model Policy
+              IMAP, Trusted Auth Gateway &amp; Retention Policy
             </h4>
             <div className="grid grid-cols-3 gap-2">
               <label className="col-span-2 block">
@@ -369,7 +409,7 @@ export function IntegrationsSection({
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block text-gray-600">Port & TLS</span>
+                <span className="mb-1 block text-gray-600">Port &amp; TLS</span>
                 <div className="flex items-center gap-2">
                   <input
                     type="number"
@@ -416,36 +456,66 @@ export function IntegrationsSection({
                 />
               </label>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <label className="block">
+              <span className="mb-1 block text-gray-600">
+                Trusted Mail Auth Gateway Hosts (comma-separated authserv-id)
+              </span>
+              <input
+                type="text"
+                placeholder="mx.google.com, protection.outlook.com"
+                value={trustedGatewayHosts}
+                onChange={(e) => setTrustedGatewayHosts(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+              />
+            </label>
+            <label className="flex items-center gap-2 text-gray-700">
+              <input
+                type="checkbox"
+                checked={n8nTrustGatewayAuth}
+                onChange={(e) => setN8nTrustGatewayAuth(e.target.checked)}
+              />
+              Trust gateway-verified SPF/DKIM/DMARC from authenticated n8n
+              ingestion
+            </label>
+            <div className="grid grid-cols-4 gap-2">
               <label className="block">
-                <span className="mb-1 block text-gray-600">AI Model A</span>
+                <span className="mb-1 block text-gray-600">Model A</span>
                 <input
                   type="text"
                   value={modelA}
                   onChange={(e) => setModelA(e.target.value)}
-                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                  className="w-full rounded-lg border border-gray-200 px-2.5 py-2 font-mono text-xs"
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block text-gray-600">AI Model B</span>
+                <span className="mb-1 block text-gray-600">Model B</span>
                 <input
                   type="text"
                   value={modelB}
                   onChange={(e) => setModelB(e.target.value)}
-                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                  className="w-full rounded-lg border border-gray-200 px-2.5 py-2 font-mono text-xs"
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block text-gray-600">
-                  Quarantine Threshold
-                </span>
+                <span className="mb-1 block text-gray-600">Quarantine</span>
                 <input
                   type="number"
                   min={50}
                   max={99}
                   value={threshold}
                   onChange={(e) => setThreshold(e.target.value)}
-                  className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                  className="w-full rounded-lg border border-gray-200 px-2.5 py-2 font-mono text-xs"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-gray-600">Retention (d)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={retentionDays}
+                  onChange={(e) => setRetentionDays(e.target.value)}
+                  className="w-full rounded-lg border border-gray-200 px-2.5 py-2 font-mono text-xs"
                 />
               </label>
             </div>
@@ -453,25 +523,19 @@ export function IntegrationsSection({
         </div>
       </form>
 
-      {/* Importable n8n Workflows */}
       <div className="rounded-xl border border-gray-200 bg-white p-6">
         <div className="flex items-center gap-2">
           <Inbox className="h-4 w-4 text-gray-600" />
           <h3 className="text-sm font-semibold text-gray-900">
-            n8n Automation Workflows & Inbound Webhook
+            n8n Automation Workflows &amp; Inbound Webhook
           </h3>
         </div>
         <p className="mt-1 text-xs text-gray-500">
-          Import either JSON workflow directly into n8n, or POST emails from any
-          n8n Email/Gmail/IMAP trigger to{" "}
+          Import either JSON workflow directly into n8n and set{" "}
           <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-800">
-            POST /api/webhooks/n8n/ingest
+            $env.N8N_WEBHOOK_SECRET
           </code>{" "}
-          with header{" "}
-          <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-800">
-            x-phaseguard-secret
-          </code>
-          .
+          to your random 32+ character secret.
         </p>
 
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -482,11 +546,11 @@ export function IntegrationsSection({
           >
             <div>
               <div className="font-semibold">
-                Email Ingestion & Autonomous Triage Workflow
+                Email Ingestion &amp; Autonomous Triage Workflow
               </div>
               <div className="mt-0.5 text-[11px] text-gray-500">
-                IMAP Trigger → PhaseGuard API → Decision Switch → Slack &
-                Quarantine
+                IMAP Trigger → PhaseGuard API → Decision Switch → Minimal Slack
+                Alert
               </div>
             </div>
             <Download className="h-4 w-4 text-gray-500" />
@@ -499,11 +563,10 @@ export function IntegrationsSection({
           >
             <div>
               <div className="font-semibold">
-                Human Approval Center Slack Escalation Workflow
+                Human Approval Notification Workflow
               </div>
               <div className="mt-0.5 text-[11px] text-gray-500">
-                Slack Interactive Action → PhaseGuard Approval API → Finance
-                Notify
+                PhaseGuard Escalation → Slack Alert with Authenticated Case Link
               </div>
             </div>
             <Download className="h-4 w-4 text-gray-500" />

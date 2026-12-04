@@ -1,11 +1,13 @@
-import { insertAuditLog, queryRows } from "../db";
+import { DEFAULT_TENANT_ID, findDuplicateEmail, insertAuditLog, queryRows } from "../db";
 import { dispatchToN8n } from "../integrations/n8n";
 import { sendSlackAlert } from "../integrations/slack";
+import { redactIbansInMessage } from "../security/privacy";
 import type {
   EmailRecord,
   FinalDecision,
   HumanReviewStatus,
   IncomingEmailInput,
+  InspectionCoverage,
   IntegrationConfig,
   ModelBAudit,
   PolicyActionsResult,
@@ -38,7 +40,7 @@ function evaluateAutonomousPolicy(
 } {
   const rules: string[] = [...phase2.deterministic_flags];
   const score = modelB.calibrated_risk_score;
-  const threshold = config.auto_quarantine_threshold || 75;
+  const threshold = Math.min(99, Math.max(50, config.auto_quarantine_threshold || 75));
 
   const hardQuarantine =
     phase2.vendor_verification.executive_impersonation.detected ||
@@ -47,7 +49,10 @@ function evaluateAutonomousPolicy(
     phase2.iban_mismatch.status === "iban_mismatch" ||
     phase2.iban_mismatch.status === "invalid_iban_checksum" ||
     phase2.domain_mismatch.status === "free_webmail_impersonation" ||
+    phase2.attachments_metadata.high_risk_count > 0 ||
     score >= threshold;
+
+  const safeReasoning = redactIbansInMessage(modelB.reasoning);
 
   if (hardQuarantine) {
     if (score >= threshold) rules.push(`RISK_SCORE_ABOVE_${threshold}`);
@@ -57,7 +62,7 @@ function evaluateAutonomousPolicy(
       human_review_status: "not_required",
       risk_score: score,
       risk_level: deriveRiskLevel(score),
-      decision_reason: modelB.reasoning,
+      decision_reason: safeReasoning,
       rules_triggered: Array.from(new Set(rules)),
     };
   }
@@ -75,6 +80,7 @@ function evaluateAutonomousPolicy(
     (phase2.domain_mismatch.status === "unauthorized_domain" && hasFinancialSignal) ||
     phase2.iban_mismatch.status === "unverified_vendor_iban" ||
     phase1.extracted_financials.is_bank_change_request ||
+    phase2.urls_inspected.high_risk_count > 0 ||
     (score >= 40 && score < threshold);
 
   if (requiresReview) {
@@ -88,7 +94,7 @@ function evaluateAutonomousPolicy(
       human_review_status: "pending",
       risk_score: score,
       risk_level: deriveRiskLevel(score),
-      decision_reason: `Escalated for manual review: ${modelB.reasoning}`,
+      decision_reason: `Escalated for manual review: ${safeReasoning}`,
       rules_triggered: Array.from(new Set(rules)),
     };
   }
@@ -101,7 +107,7 @@ function evaluateAutonomousPolicy(
       human_review_status: "not_required",
       risk_score: score,
       risk_level: deriveRiskLevel(score),
-      decision_reason: modelB.reasoning,
+      decision_reason: safeReasoning,
       rules_triggered: Array.from(new Set(rules)),
     };
   }
@@ -113,7 +119,7 @@ function evaluateAutonomousPolicy(
     human_review_status: "not_required",
     risk_score: score,
     risk_level: deriveRiskLevel(score),
-    decision_reason: modelB.reasoning,
+    decision_reason: safeReasoning,
     rules_triggered: Array.from(new Set(rules)),
   };
 }
@@ -125,10 +131,21 @@ export async function runPhase4PolicyAndAction(params: {
   modelB: ModelBAudit;
   config: IntegrationConfig;
   startedAtMs: number;
-}): Promise<EmailRecord> {
+  allowGroundTruthOverride?: boolean;
+}): Promise<{ email: EmailRecord; deduplicatedOnInsert: boolean }> {
   const { input, phase1, phase2, modelB, config, startedAtMs } = params;
   const policy = evaluateAutonomousPolicy(phase1, phase2, modelB, config);
   const processingTimeMs = Math.max(12, Date.now() - startedAtMs);
+
+  const inspectionCoverage: InspectionCoverage = {
+    body_text_inspected: true,
+    headers_inspected: phase1.auth_results.verification_source !== "not_available",
+    auth_evidence_status: phase1.auth_results.verification_source ?? "not_available",
+    links_extracted_count: phase2.urls_inspected.total_urls,
+    attachments_checked_count: phase2.attachments_metadata.total_attachments,
+    external_url_reputation: "unavailable_not_configured",
+    malware_engine: "unavailable_not_configured",
+  };
 
   const initialPolicyActions: PolicyActionsResult = {
     rules_triggered: policy.rules_triggered,
@@ -150,45 +167,37 @@ export async function runPhase4PolicyAndAction(params: {
     ? new Date(input.received_at).toISOString()
     : new Date().toISOString();
 
-  const [inserted] = await queryRows<{ id: string }>(
+  // Only privileged internal seeding paths can set initial ground truth; never user/webhook ingestion
+  const groundTruthLabel = params.allowGroundTruthOverride
+    ? (input.ground_truth_label ?? null)
+    : null;
+
+  // Idempotent insert: ON CONFLICT (message_id) DO NOTHING prevents concurrent duplicate retries
+  // from overwriting an existing email, its human review state, or ground truth.
+  const inserted = await queryRows<{ id: string }>(
     `INSERT INTO emails (
-      message_id, content_hash, sender_name, sender_email, sender_domain,
+      tenant_id, message_id, content_hash, sender_name, sender_email, sender_domain,
       reply_to_email, reply_to_domain, auth_results, claimed_vendor, matched_vendor_id,
       subject, body_text, received_at, source, processing_status,
       threat_classification, risk_level, risk_score, final_decision, decision_reason,
       extracted_financials, model_a_analysis, vendor_verification,
       domain_mismatch, iban_mismatch, model_b_audit, policy_actions,
+      urls_inspected, attachments_metadata, inspection_coverage,
       human_review_status, ground_truth_label, processing_time_ms
     ) VALUES (
-      $1, $2, $3, $4, $5,
-      $6, $7, $8::jsonb, $9, $10,
-      $11, $12, $13, $14, $15,
-      $16, $17, $18, $19, $20,
-      $21::jsonb, $22::jsonb, $23::jsonb,
-      $24::jsonb, $25::jsonb, $26::jsonb, $27::jsonb,
-      $28, $29, $30
+      $1, $2, $3, $4, $5, $6,
+      $7, $8, $9::jsonb, $10, $11,
+      $12, $13, $14, $15, $16,
+      $17, $18, $19, $20, $21,
+      $22::jsonb, $23::jsonb, $24::jsonb,
+      $25::jsonb, $26::jsonb, $27::jsonb, $28::jsonb,
+      $29::jsonb, $30::jsonb, $31::jsonb,
+      $32, $33, $34
     )
-    ON CONFLICT (message_id) DO UPDATE SET
-      claimed_vendor = EXCLUDED.claimed_vendor,
-      matched_vendor_id = EXCLUDED.matched_vendor_id,
-      processing_status = EXCLUDED.processing_status,
-      threat_classification = EXCLUDED.threat_classification,
-      risk_level = EXCLUDED.risk_level,
-      risk_score = EXCLUDED.risk_score,
-      final_decision = EXCLUDED.final_decision,
-      decision_reason = EXCLUDED.decision_reason,
-      extracted_financials = EXCLUDED.extracted_financials,
-      model_a_analysis = EXCLUDED.model_a_analysis,
-      vendor_verification = EXCLUDED.vendor_verification,
-      domain_mismatch = EXCLUDED.domain_mismatch,
-      iban_mismatch = EXCLUDED.iban_mismatch,
-      model_b_audit = EXCLUDED.model_b_audit,
-      policy_actions = EXCLUDED.policy_actions,
-      human_review_status = EXCLUDED.human_review_status,
-      processing_time_ms = EXCLUDED.processing_time_ms,
-      updated_at = NOW()
+    ON CONFLICT (message_id) DO NOTHING
     RETURNING id`,
     [
+      DEFAULT_TENANT_ID,
       phase1.message_id,
       phase1.content_hash,
       phase1.sender_name,
@@ -216,16 +225,28 @@ export async function runPhase4PolicyAndAction(params: {
       JSON.stringify(phase2.iban_mismatch),
       JSON.stringify(modelB),
       JSON.stringify(initialPolicyActions),
+      JSON.stringify(phase2.urls_inspected),
+      JSON.stringify(phase2.attachments_metadata),
+      JSON.stringify(inspectionCoverage),
       policy.human_review_status,
-      input.ground_truth_label ?? null,
+      groundTruthLabel,
       processingTimeMs,
     ]
   );
 
-  const emailId = inserted.id;
+  if (!inserted[0]) {
+    const existing = await findDuplicateEmail(phase1.message_id, phase1.content_hash);
+    if (existing) {
+      return { email: existing, deduplicatedOnInsert: true };
+    }
+    throw new Error("Email persistence conflicted without a retrievable existing record.");
+  }
+
+  const emailId = inserted[0].id;
 
   const tempRecord: EmailRecord = {
     id: emailId,
+    tenant_id: DEFAULT_TENANT_ID,
     message_id: phase1.message_id,
     content_hash: phase1.content_hash,
     sender_name: phase1.sender_name,
@@ -253,17 +274,20 @@ export async function runPhase4PolicyAndAction(params: {
     iban_mismatch: phase2.iban_mismatch,
     model_b_audit: modelB,
     policy_actions: initialPolicyActions,
+    urls_inspected: phase2.urls_inspected,
+    attachments_metadata: phase2.attachments_metadata,
+    inspection_coverage: inspectionCoverage,
     human_review_status: policy.human_review_status,
     human_reviewer: "",
+    human_reviewer_id: null,
     human_review_note: "",
     human_reviewed_at: null,
-    ground_truth_label: input.ground_truth_label ?? null,
+    ground_truth_label: groundTruthLabel,
     processing_time_ms: processingTimeMs,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };
 
-  // Trigger Slack for threats, suspicious anomalies, or pending human approvals
   const shouldNotifySlack = policy.final_decision !== "verified";
   const [slackResult, n8nResult] = await Promise.all([
     shouldNotifySlack
@@ -289,13 +313,18 @@ export async function runPhase4PolicyAndAction(params: {
     rules_triggered: policy.rules_triggered,
     model_a_mode: phase1.model_a_analysis.mode,
     model_b_mode: modelB.mode,
+    cross_model_status: modelB.cross_model_status,
+    auth_evidence_source: phase1.auth_results.verification_source,
     slack_status: slackResult.status,
     n8n_status: n8nResult.status,
     processing_time_ms: processingTimeMs,
   });
 
   return {
-    ...tempRecord,
-    policy_actions: finalPolicyActions,
+    email: {
+      ...tempRecord,
+      policy_actions: finalPolicyActions,
+    },
+    deduplicatedOnInsert: false,
   };
 }

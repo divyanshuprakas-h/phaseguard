@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import FadeContent from "@/components/FadeContent";
 import SpotlightCard from "@/components/SpotlightCard";
+import { maskIban } from "@/lib/security/iban";
 import type { ExecutiveRecord, RiskLevel, VendorRecord } from "@/lib/types";
 
 interface VendorFormState {
@@ -48,10 +49,12 @@ const EMPTY_FORM: VendorFormState = {
 };
 
 export function VendorManagementSection({
+  canManage,
   vendors,
   executives,
   onRefresh,
 }: {
+  canManage: boolean;
   vendors: VendorRecord[];
   executives: ExecutiveRecord[];
   onRefresh: () => Promise<void>;
@@ -78,6 +81,7 @@ export function VendorManagementSection({
   }, [modalOpen]);
 
   const openAdd = () => {
+    if (!canManage) return;
     setEditingId(null);
     setForm(EMPTY_FORM);
     setError(null);
@@ -85,6 +89,7 @@ export function VendorManagementSection({
   };
 
   const openEdit = (v: VendorRecord) => {
+    if (!canManage) return;
     setEditingId(v.id);
     setForm({
       name: v.name,
@@ -106,6 +111,7 @@ export function VendorManagementSection({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManage) return;
     setSaving(true);
     setError(null);
     try {
@@ -157,6 +163,7 @@ export function VendorManagementSection({
   };
 
   const handleDelete = async (v: VendorRecord) => {
+    if (!canManage) return;
     if (!confirm(`Remove verified vendor "${v.name}" from Neon Postgres?`)) return;
     await fetch(`/api/vendors/${v.id}`, { method: "DELETE" });
     await onRefresh();
@@ -164,6 +171,7 @@ export function VendorManagementSection({
 
   const handleAddExecutive = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManage) return;
     setAddingExec(true);
     setExecError(null);
     try {
@@ -191,6 +199,7 @@ export function VendorManagementSection({
   };
 
   const handleDeleteExecutive = async (id: string) => {
+    if (!canManage) return;
     await fetch(`/api/executives?id=${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
@@ -206,17 +215,19 @@ export function VendorManagementSection({
           </h2>
           <p className="text-xs text-gray-500">
             Authoritative source of truth for Phase 2 Deterministic Entity
-            Disambiguation & IBAN verification.
+            Disambiguation &amp; IBAN verification.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openAdd}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-gray-800"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Add Vendor
-        </button>
+        {canManage && (
+          <button
+            type="button"
+            onClick={openAdd}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-gray-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-gray-800"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Vendor
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -244,24 +255,26 @@ export function VendorManagementSection({
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => openEdit(vendor)}
-                  className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-800"
-                  title="Edit vendor"
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDelete(vendor)}
-                  className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
-                  title="Delete vendor"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              {canManage && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => openEdit(vendor)}
+                    className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-800"
+                    title="Edit vendor"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(vendor)}
+                    className="rounded-lg p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                    title="Delete vendor"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="mt-4 space-y-2.5 border-t border-gray-100 pt-3.5 text-xs">
@@ -286,7 +299,7 @@ export function VendorManagementSection({
                         className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] text-emerald-800"
                       >
                         <CheckCircle2 className="h-3 w-3" />
-                        {iban}
+                        {maskIban(iban)}
                       </span>
                     ))
                   ) : (
@@ -333,53 +346,57 @@ export function VendorManagementSection({
                   {exec.official_email}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => handleDeleteExecutive(exec.id)}
-                className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteExecutive(exec.id)}
+                  className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           ))}
         </div>
 
-        <form
-          onSubmit={handleAddExecutive}
-          className="mt-4 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-4"
-        >
-          <input
-            type="text"
-            required
-            placeholder="Executive Name"
-            value={execName}
-            onChange={(e) => setExecName(e.target.value)}
-            className="rounded-lg border border-gray-200 px-3 py-1.5 text-xs"
-          />
-          <input
-            type="text"
-            required
-            placeholder="Title (e.g. VP Finance)"
-            value={execTitle}
-            onChange={(e) => setExecTitle(e.target.value)}
-            className="rounded-lg border border-gray-200 px-3 py-1.5 text-xs"
-          />
-          <input
-            type="email"
-            required
-            placeholder="Official Corporate Email"
-            value={execEmail}
-            onChange={(e) => setExecEmail(e.target.value)}
-            className="rounded-lg border border-gray-200 px-3 py-1.5 font-mono text-xs"
-          />
-          <button
-            type="submit"
-            disabled={addingExec}
-            className="rounded-lg border border-gray-200 bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-800 hover:bg-gray-200"
+        {canManage && (
+          <form
+            onSubmit={handleAddExecutive}
+            className="mt-4 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-4"
           >
-            Add Executive
-          </button>
-        </form>
+            <input
+              type="text"
+              required
+              placeholder="Executive Name"
+              value={execName}
+              onChange={(e) => setExecName(e.target.value)}
+              className="rounded-lg border border-gray-200 px-3 py-1.5 text-xs"
+            />
+            <input
+              type="text"
+              required
+              placeholder="Title (e.g. VP Finance)"
+              value={execTitle}
+              onChange={(e) => setExecTitle(e.target.value)}
+              className="rounded-lg border border-gray-200 px-3 py-1.5 text-xs"
+            />
+            <input
+              type="email"
+              required
+              placeholder="Official Corporate Email"
+              value={execEmail}
+              onChange={(e) => setExecEmail(e.target.value)}
+              className="rounded-lg border border-gray-200 px-3 py-1.5 font-mono text-xs"
+            />
+            <button
+              type="submit"
+              disabled={addingExec}
+              className="rounded-lg border border-gray-200 bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-800 hover:bg-gray-200"
+            >
+              Add Executive
+            </button>
+          </form>
+        )}
         {execError && (
           <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700">
             {execError}
@@ -387,7 +404,7 @@ export function VendorManagementSection({
         )}
       </div>
 
-      {modalOpen && (
+      {modalOpen && canManage && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]">
           <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-gray-200 bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4">

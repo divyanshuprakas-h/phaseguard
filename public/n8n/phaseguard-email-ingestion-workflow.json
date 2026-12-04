@@ -16,13 +16,13 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "={{$env.PHASEGUARD_BASE_URL || 'http://localhost:3000'}}/api/webhooks/n8n/ingest",
+        "url": "={{$env.PHASEGUARD_BASE_URL}}/api/webhooks/n8n/ingest",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
             {
               "name": "x-phaseguard-secret",
-              "value": "={{$env.N8N_WEBHOOK_SECRET || 'phaseguard-n8n-secret'}}"
+              "value": "={{$env.N8N_WEBHOOK_SECRET}}"
             },
             {
               "name": "Content-Type",
@@ -93,7 +93,7 @@
     {
       "parameters": {
         "channel": "#security-alerts",
-        "text": "=[QUARANTINED] PhaseGuard blocked {{$json.threat_classification}} from {{$json.email.sender_email}} (Risk {{$json.risk_score}}/100). Reason: {{$json.decision_reason}}"
+        "text": "=[QUARANTINED] PhaseGuard flagged {{$json.threat_classification}} (Case {{$json.email_id}}, Risk {{$json.risk_score}}/100). Review in PhaseGuard."
       },
       "id": "slack-quarantine-4",
       "name": "Slack Alert - Quarantined Threat",
@@ -104,7 +104,7 @@
     {
       "parameters": {
         "channel": "#finance-approvals",
-        "text": "=[APPROVAL REQUIRED] {{$json.email.subject}} from {{$json.email.sender_email}} requires manual review in PhaseGuard Approval Center. Reason: {{$json.decision_reason}}"
+        "text": "=[APPROVAL REQUIRED] Case {{$json.email_id}} requires manual review in PhaseGuard Approval Center (Risk {{$json.risk_score}}/100)."
       },
       "id": "slack-approval-5",
       "name": "Slack Alert - Human Review Required",
@@ -115,7 +115,7 @@
     {
       "parameters": {
         "channel": "#security-monitoring",
-        "text": "=[SUSPICIOUS] Anomaly detected on {{$json.email.subject}} ({{$json.email.sender_email}}). Logged for monitoring."
+        "text": "=[SUSPICIOUS] Anomaly logged for Case {{$json.email_id}} (Risk {{$json.risk_score}}/100)."
       },
       "id": "slack-suspicious-6",
       "name": "Slack Alert - Suspicious Anomaly",

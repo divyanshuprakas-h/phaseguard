@@ -4,8 +4,10 @@ import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Database,
+  FileWarning,
   Globe,
   Landmark,
+  Link2,
   ShieldAlert,
   Sparkles,
   X,
@@ -14,22 +16,61 @@ import DecryptedText from "@/components/DecryptedText";
 import FadeContent from "@/components/FadeContent";
 import SpotlightCard from "@/components/SpotlightCard";
 import { maskIban } from "@/lib/security/iban";
-import type { EmailRecord } from "@/lib/types";
+import type { AuthEvidenceSource, CrossModelStatus, EmailRecord } from "@/lib/types";
 import { DecisionBadge, RiskBadge, formatClassification } from "./StatusBadge";
+
+function authSourceLabel(src?: AuthEvidenceSource): {
+  label: string;
+  classes: string;
+} {
+  switch (src) {
+    case "gateway_verified":
+      return {
+        label: "Gateway Verified",
+        classes: "border-emerald-200 bg-emerald-50 text-emerald-700",
+      };
+    case "scanner_supplied":
+      return {
+        label: "Scanner Supplied (Unverified Gateway)",
+        classes: "border-amber-200 bg-amber-50 text-amber-800",
+      };
+    case "unverified_manual":
+      return {
+        label: "Unverified (Manual Submission)",
+        classes: "border-amber-200 bg-amber-50 text-amber-800",
+      };
+    default:
+      return {
+        label: "Not Available",
+        classes: "border-gray-200 bg-gray-100 text-gray-600",
+      };
+  }
+}
+
+function crossModelLabel(status?: CrossModelStatus): string {
+  if (status === "independent_live") return "Independent Cross-Model Audit";
+  if (status === "single_provider_or_same_family")
+    return "Single Provider / Same Model Family";
+  return "Deterministic Security Fallback";
+}
 
 export function InvestigationDrawer({
   email,
+  canLabelGroundTruth,
   onClose,
   onUpdated,
 }: {
   email: EmailRecord | null;
+  canLabelGroundTruth: boolean;
   onClose: () => void;
   onUpdated: (updated: EmailRecord) => void;
 }) {
   const [labeling, setLabeling] = useState(false);
+  const [labelError, setLabelError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!email) return;
+    setLabelError(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
@@ -40,7 +81,9 @@ export function InvestigationDrawer({
   if (!email) return null;
 
   const setGroundTruth = async (label: "legitimate" | "threat") => {
+    if (!canLabelGroundTruth) return;
     setLabeling(true);
+    setLabelError(null);
     try {
       const res = await fetch(`/api/emails/${email.id}`, {
         method: "PATCH",
@@ -48,13 +91,22 @@ export function InvestigationDrawer({
         body: JSON.stringify({ ground_truth_label: label }),
       });
       const data = await res.json();
-      if (res.ok && data.email) {
+      if (!res.ok) {
+        setLabelError(data.error || "Failed to update evaluation label");
+        return;
+      }
+      if (data.email) {
         onUpdated(data.email);
       }
     } finally {
       setLabeling(false);
     }
   };
+
+  const authBadge = authSourceLabel(email.auth_results?.verification_source);
+  const coverage = email.inspection_coverage;
+  const urls = email.urls_inspected;
+  const attachments = email.attachments_metadata;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/25 backdrop-blur-[2px]">
@@ -82,7 +134,7 @@ export function InvestigationDrawer({
         </div>
 
         <FadeContent trigger="mount" duration={0.35} className="space-y-5 p-6">
-          {/* 11 & 12: Final Security Verdict & Reason */}
+          {/* Final Security Verdict & Reason */}
           <SpotlightCard
             theme="light"
             spotlightColor={
@@ -122,40 +174,93 @@ export function InvestigationDrawer({
                   </span>
                 ))}
               </div>
-              <div className="flex items-center gap-1.5 text-xs">
-                <span className="text-gray-400">Eval Label:</span>
-                <button
-                  type="button"
-                  disabled={labeling}
-                  onClick={() => setGroundTruth("legitimate")}
-                  className={`rounded px-2 py-0.5 text-[11px] font-medium border ${
-                    email.ground_truth_label === "legitimate"
-                      ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-                      : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
-                  }`}
-                >
-                  Legitimate
-                </button>
-                <button
-                  type="button"
-                  disabled={labeling}
-                  onClick={() => setGroundTruth("threat")}
-                  className={`rounded px-2 py-0.5 text-[11px] font-medium border ${
-                    email.ground_truth_label === "threat"
-                      ? "border-red-300 bg-red-50 text-red-700"
-                      : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
-                  }`}
-                >
-                  Threat
-                </button>
-              </div>
+              {canLabelGroundTruth && (
+                <div className="flex items-center gap-1.5 text-xs">
+                  <span className="text-gray-400">Eval Label:</span>
+                  <button
+                    type="button"
+                    disabled={labeling}
+                    onClick={() => setGroundTruth("legitimate")}
+                    className={`rounded border px-2 py-0.5 text-[11px] font-medium ${
+                      email.ground_truth_label === "legitimate"
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                        : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                    }`}
+                  >
+                    Legitimate
+                  </button>
+                  <button
+                    type="button"
+                    disabled={labeling}
+                    onClick={() => setGroundTruth("threat")}
+                    className={`rounded border px-2 py-0.5 text-[11px] font-medium ${
+                      email.ground_truth_label === "threat"
+                        ? "border-red-300 bg-red-50 text-red-700"
+                        : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+                    }`}
+                  >
+                    Threat
+                  </button>
+                </div>
+              )}
             </div>
+            {labelError && (
+              <div className="mt-2 rounded border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] text-red-700">
+                {labelError}
+              </div>
+            )}
           </SpotlightCard>
 
-          {/* 1, 2, 3, 4: Identity, Domain, Claimed Vendor, Subject & Content */}
+          {/* Inspection Coverage Matrix */}
+          <div className="rounded-xl border border-gray-200 bg-white p-4 text-xs">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">
+              Scanner Coverage &amp; Evidence Boundaries
+            </div>
+            <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <div className="rounded-lg border border-gray-100 bg-gray-50 p-2">
+                <div className="text-[10px] text-gray-400">Body Text</div>
+                <div className="mt-0.5 font-medium text-emerald-700">
+                  Inspected
+                </div>
+              </div>
+              <div className="rounded-lg border border-gray-100 bg-gray-50 p-2">
+                <div className="text-[10px] text-gray-400">Auth Headers</div>
+                <div className="mt-0.5 font-medium text-gray-900">
+                  {authBadge.label}
+                </div>
+              </div>
+              <div className="rounded-lg border border-gray-100 bg-gray-50 p-2">
+                <div className="text-[10px] text-gray-400">Links (Static)</div>
+                <div className="mt-0.5 font-medium text-gray-900">
+                  {urls ? `${urls.total_urls} checked` : "0 checked"}
+                </div>
+              </div>
+              <div className="rounded-lg border border-gray-100 bg-gray-50 p-2">
+                <div className="text-[10px] text-gray-400">Attachments</div>
+                <div className="mt-0.5 font-medium text-gray-900">
+                  {attachments
+                    ? `${attachments.total_attachments} metadata`
+                    : "0 checked"}
+                </div>
+              </div>
+              <div className="rounded-lg border border-gray-100 bg-gray-50 p-2">
+                <div className="text-[10px] text-gray-400">
+                  AV / URL Intel API
+                </div>
+                <div className="mt-0.5 font-medium text-gray-500">
+                  {coverage?.malware_engine === "unavailable_not_configured" ||
+                  !coverage
+                    ? "Unavailable"
+                    : "Configured"}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Sender Identity, Auth Provenance & Content */}
           <div className="rounded-xl border border-gray-200 bg-white p-5">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500">
-              1–4 · Sender Identity & Message Content
+              1–4 · Sender Identity &amp; Message Content
             </h3>
             <div className="mt-3 grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
               <div>
@@ -173,7 +278,7 @@ export function InvestigationDrawer({
                 )}
               </div>
               <div>
-                <div className="text-gray-400">Sender Domain & Auth</div>
+                <div className="text-gray-400">Sender Domain &amp; Auth</div>
                 <div className="mt-0.5 font-mono font-medium text-gray-900">
                   {email.sender_domain}
                 </div>
@@ -188,6 +293,11 @@ export function InvestigationDrawer({
                     DMARC:{email.auth_results.dmarc}
                   </span>
                 </div>
+                <span
+                  className={`mt-1.5 inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium ${authBadge.classes}`}
+                >
+                  {authBadge.label}
+                </span>
               </div>
               <div>
                 <div className="text-gray-400">Claimed Vendor</div>
@@ -197,8 +307,7 @@ export function InvestigationDrawer({
                     "Unattributed / Individual"}
                 </div>
                 <div className="mt-1 text-[11px] text-gray-500">
-                  Received:{" "}
-                  {new Date(email.received_at).toLocaleString()}
+                  Received: {new Date(email.received_at).toLocaleString()}
                 </div>
               </div>
             </div>
@@ -213,12 +322,12 @@ export function InvestigationDrawer({
             </div>
           </div>
 
-          {/* 5: Extracted Financial Information */}
+          {/* Extracted Financial Information */}
           <div className="rounded-xl border border-gray-200 bg-white p-5">
             <div className="flex items-center gap-2">
               <Landmark className="h-4 w-4 text-gray-400" />
               <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-500">
-                5 · Extracted Financial Information
+                5 · Extracted Financial Information (Deterministic + AI)
               </h3>
             </div>
             <div className="mt-3 grid grid-cols-2 gap-4 text-xs sm:grid-cols-4">
@@ -237,7 +346,7 @@ export function InvestigationDrawer({
                 </div>
               </div>
               <div>
-                <div className="text-gray-400">Extracted IBAN</div>
+                <div className="text-gray-400">Extracted IBAN (Masked)</div>
                 <div className="mt-0.5 font-mono font-medium text-gray-900">
                   {email.extracted_financials.iban
                     ? maskIban(email.extracted_financials.iban)
@@ -276,12 +385,12 @@ export function InvestigationDrawer({
             )}
           </div>
 
-          {/* 7, 8, 9: Phase 2 Deterministic DB Verification */}
+          {/* Deterministic DB Forensics */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div className="rounded-xl border border-gray-200 bg-white p-4">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-800">
                 <Database className="h-3.5 w-3.5 text-gray-500" />
-                Vendor DB Verification
+                Deterministic: Vendor DB
               </div>
               <div className="mt-2 text-xs text-gray-700">
                 {email.vendor_verification.matched ? (
@@ -303,7 +412,7 @@ export function InvestigationDrawer({
                   </>
                 ) : (
                   <div className="text-gray-500">
-                    No matching vendor record in Neon Postgres.
+                    No matching vendor record in database.
                   </div>
                 )}
                 {email.vendor_verification.executive_impersonation.detected && (
@@ -317,7 +426,7 @@ export function InvestigationDrawer({
             <div className="rounded-xl border border-gray-200 bg-white p-4">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-800">
                 <Globe className="h-3.5 w-3.5 text-gray-500" />
-                Domain Mismatch Detection
+                Deterministic: Domain Forensics
               </div>
               <div className="mt-2 text-xs">
                 <span
@@ -344,7 +453,7 @@ export function InvestigationDrawer({
             <div className="rounded-xl border border-gray-200 bg-white p-4">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-800">
                 <ShieldAlert className="h-3.5 w-3.5 text-gray-500" />
-                IBAN Mismatch Detection
+                Deterministic: IBAN Checksum
               </div>
               <div className="mt-2 text-xs">
                 <span
@@ -364,20 +473,92 @@ export function InvestigationDrawer({
             </div>
           </div>
 
-          {/* 6 & 10: AI Model A Analysis vs AI Model B Cross-Model Audit */}
+          {/* Links & Attachments Static Forensics */}
+          {(urls || attachments) && (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-xl border border-gray-200 bg-white p-4 text-xs">
+                <div className="flex items-center justify-between font-semibold text-gray-800">
+                  <span className="flex items-center gap-1.5">
+                    <Link2 className="h-3.5 w-3.5 text-gray-500" />
+                    Static URL Inspection
+                  </span>
+                  <span className="text-[10px] font-normal text-gray-400">
+                    External Intel: Unavailable
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[11px] text-gray-600">
+                  {urls?.summary ?? "No URLs extracted."}
+                </p>
+                {urls && urls.urls.length > 0 && (
+                  <ul className="mt-2 space-y-1.5">
+                    {urls.urls.slice(0, 6).map((u) => (
+                      <li
+                        key={u.url}
+                        className="rounded border border-gray-100 bg-gray-50 px-2 py-1 font-mono text-[10px] text-gray-700"
+                      >
+                        <div className="truncate">{u.url}</div>
+                        {u.flags.length > 0 && (
+                          <div className="mt-0.5 text-red-700">
+                            {u.flags.join(", ")}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-gray-200 bg-white p-4 text-xs">
+                <div className="flex items-center justify-between font-semibold text-gray-800">
+                  <span className="flex items-center gap-1.5">
+                    <FileWarning className="h-3.5 w-3.5 text-gray-500" />
+                    Attachment Metadata Checks
+                  </span>
+                  <span className="text-[10px] font-normal text-gray-400">
+                    Malware AV: Unavailable
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[11px] text-gray-600">
+                  {attachments?.summary ?? "No attachments inspected."}
+                </p>
+                {attachments && attachments.attachments.length > 0 && (
+                  <ul className="mt-2 space-y-1.5">
+                    {attachments.attachments.slice(0, 6).map((a) => (
+                      <li
+                        key={a.filename}
+                        className="rounded border border-gray-100 bg-gray-50 px-2 py-1 font-mono text-[10px] text-gray-700"
+                      >
+                        <div>
+                          {a.filename} ({a.content_type})
+                        </div>
+                        {a.flags.length > 0 && (
+                          <div className="mt-0.5 text-red-700">
+                            {a.flags.join(", ")}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* AI Assessment (Clearly Separated from Deterministic Evidence) */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="rounded-xl border border-gray-200 bg-white p-5">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
                   <Sparkles className="h-3.5 w-3.5 text-gray-500" />
-                  6 · AI Model A Analysis
+                  AI Assessment · Model A
                 </span>
                 <span className="font-mono text-[11px] text-gray-500">
                   Score: {email.model_a_analysis.initial_risk_score}/100
                 </span>
               </div>
               <div className="mt-1 text-[11px] text-gray-400">
-                {email.model_a_analysis.provider} · {email.model_a_analysis.model}
+                {email.model_a_analysis.provider} ·{" "}
+                {email.model_a_analysis.model} ({email.model_a_analysis.mode})
               </div>
               <p className="mt-2.5 text-xs leading-relaxed text-gray-700">
                 {email.model_a_analysis.summary}
@@ -396,27 +577,19 @@ export function InvestigationDrawer({
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
                   <CheckCircle2 className="h-3.5 w-3.5 text-gray-500" />
-                  10 · AI Model B Audit (Reflection)
+                  AI Audit · Model B
                 </span>
                 <span className="font-mono text-[11px] text-gray-500">
                   Score: {email.model_b_audit.calibrated_risk_score}/100
                 </span>
               </div>
-              <div className="mt-1 flex items-center gap-2 text-[11px] text-gray-400">
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400">
                 <span>
                   {email.model_b_audit.provider} · {email.model_b_audit.model}
                 </span>
                 <span>·</span>
-                <span
-                  className={
-                    email.model_b_audit.agrees_with_model_a
-                      ? "text-emerald-700"
-                      : "text-amber-700 font-medium"
-                  }
-                >
-                  {email.model_b_audit.agrees_with_model_a
-                    ? "Consensus"
-                    : "Cross-Model Correction"}
+                <span className="font-medium text-gray-700">
+                  {crossModelLabel(email.model_b_audit.cross_model_status)}
                 </span>
               </div>
               <p className="mt-2.5 text-xs leading-relaxed text-gray-700">

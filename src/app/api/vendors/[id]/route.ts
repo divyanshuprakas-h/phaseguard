@@ -1,40 +1,55 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { insertAuditLog, listVendors, queryRows } from "@/lib/db";
+import { requireAuth } from "@/lib/auth";
+import {
+  DEFAULT_TENANT_ID,
+  insertAuditLog,
+  listVendors,
+  queryRows,
+} from "@/lib/db";
+import {
+  InvalidJsonError,
+  PayloadTooLargeError,
+  readJsonBodyWithLimit,
+} from "@/lib/security/http";
 import { normalizeIban, validateIbanChecksum } from "@/lib/security/iban";
+import { sanitizeSafeErrorMessage } from "@/lib/security/privacy";
 
 const UuidSchema = z.string().uuid();
 
 const UpdateVendorSchema = z.object({
-  name: z.string().min(2).optional(),
-  aliases: z.array(z.string()).optional(),
-  approved_domains: z.array(z.string().min(3)).min(1).optional(),
-  verified_ibans: z.array(z.string()).optional(),
+  name: z.string().min(2).max(200).optional(),
+  aliases: z.array(z.string().max(120)).max(25).optional(),
+  approved_domains: z.array(z.string().min(3).max(253)).min(1).max(25).optional(),
+  verified_ibans: z.array(z.string().max(40)).max(20).optional(),
   bank_details: z
     .object({
-      bankName: z.string().optional(),
-      swift: z.string().optional(),
-      country: z.string().optional(),
+      bankName: z.string().max(120).optional(),
+      swift: z.string().max(20).optional(),
+      country: z.string().max(60).optional(),
     })
     .optional(),
-  primary_contact_name: z.string().min(2).optional(),
-  primary_contact_email: z.string().email().optional(),
-  primary_contact_phone: z.string().optional(),
+  primary_contact_name: z.string().min(2).max(120).optional(),
+  primary_contact_email: z.string().email().max(200).optional(),
+  primary_contact_phone: z.string().max(40).optional(),
   risk_tier: z.enum(["low", "medium", "high", "critical"]).optional(),
   max_auto_approve_amount: z.number().nonnegative().optional(),
-  notes: z.string().optional(),
+  notes: z.string().max(1000).optional(),
 });
 
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuth(req, ["security_admin"]);
+  if (!auth.ok) return auth.response;
+
   try {
     const { id } = await context.params;
     if (!UuidSchema.safeParse(id).success) {
       return NextResponse.json({ error: "Invalid vendor ID format" }, { status: 400 });
     }
-    const body = await req.json();
+    const body = await readJsonBodyWithLimit(req, 64 * 1024);
     const parsed = UpdateVendorSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -62,9 +77,7 @@ export async function PATCH(
     const invalidIbans = cleanIbans.filter((i) => !validateIbanChecksum(i));
     if (invalidIbans.length > 0) {
       return NextResponse.json(
-        {
-          error: `Invalid IBAN Mod-97 checksum: ${invalidIbans.join(", ")}`,
-        },
+        { error: "One or more supplied IBANs failed ISO 7064 Mod-97 validation." },
         { status: 400 }
       );
     }
@@ -83,7 +96,7 @@ export async function PATCH(
         max_auto_approve_amount = $10,
         notes = $11,
         updated_at = NOW()
-      WHERE id = $12`,
+      WHERE id = $12 AND tenant_id = $13`,
       [
         parsed.data.name?.trim() ?? existing.name,
         parsed.data.aliases
@@ -100,10 +113,12 @@ export async function PATCH(
         parsed.data.max_auto_approve_amount ?? existing.max_auto_approve_amount,
         parsed.data.notes?.trim() ?? existing.notes,
         id,
+        DEFAULT_TENANT_ID,
       ]
     );
 
-    await insertAuditLog(null, "vendor-admin", "vendor_updated", {
+    await insertAuditLog(null, auth.user.id, "vendor_updated", {
+      actor_email: auth.user.email,
       vendor_id: id,
       vendor_name: parsed.data.name ?? existing.name,
     });
@@ -113,30 +128,46 @@ export async function PATCH(
       vendor: updatedList.find((v) => v.id === id),
     });
   } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      return NextResponse.json({ error: err.message }, { status: 413 });
+    }
+    if (err instanceof InvalidJsonError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to update vendor" },
+      { error: sanitizeSafeErrorMessage(err, "Failed to update vendor") },
       { status: 500 }
     );
   }
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuth(req, ["security_admin"]);
+  if (!auth.ok) return auth.response;
+
   try {
     const { id } = await context.params;
     if (!UuidSchema.safeParse(id).success) {
       return NextResponse.json({ error: "Invalid vendor ID format" }, { status: 400 });
     }
-    await queryRows(`DELETE FROM vendors WHERE id = $1`, [id]);
-    await insertAuditLog(null, "vendor-admin", "vendor_deleted", {
+    const deleted = await queryRows<{ id: string }>(
+      `DELETE FROM vendors WHERE id = $1 AND tenant_id = $2 RETURNING id`,
+      [id, DEFAULT_TENANT_ID]
+    );
+    if (!deleted[0]) {
+      return NextResponse.json({ error: "Vendor not found" }, { status: 404 });
+    }
+    await insertAuditLog(null, auth.user.id, "vendor_deleted", {
+      actor_email: auth.user.email,
       vendor_id: id,
     });
     return NextResponse.json({ deleted: true, id });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to delete vendor" },
+      { error: sanitizeSafeErrorMessage(err, "Failed to delete vendor") },
       { status: 500 }
     );
   }

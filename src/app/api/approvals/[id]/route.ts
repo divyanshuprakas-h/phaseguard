@@ -1,20 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { requireAuth } from "@/lib/auth";
 import {
+  DEFAULT_TENANT_ID,
+  atomicApplyApprovalDecision,
   getEmailById,
   getIntegrationConfig,
   insertAuditLog,
   queryRows,
 } from "@/lib/db";
 import { dispatchToN8n } from "@/lib/integrations/n8n";
-import { sendSlackAlert } from "@/lib/integrations/slack"; #Samrat
+import { sendSlackAlert } from "@/lib/integrations/slack";
+import {
+  InvalidJsonError,
+  PayloadTooLargeError,
+  readJsonBodyWithLimit,
+} from "@/lib/security/http";
+import { sanitizeSafeErrorMessage } from "@/lib/security/privacy";
 
 const UuidSchema = z.string().uuid();
 
 const ApprovalActionSchema = z.object({
   action: z.enum(["approve", "reject"]),
-  reviewer: z.string().min(1).default("Security Officer"),
-  note: z.string().default(""),
+  note: z.string().max(1000).default(""),
   trust_new_iban: z.boolean().optional(),
 });
 
@@ -22,12 +30,15 @@ export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuth(req, ["approver", "security_admin"]);
+  if (!auth.ok) return auth.response;
+
   try {
     const { id } = await context.params;
     if (!UuidSchema.safeParse(id).success) {
       return NextResponse.json({ error: "Invalid email ID format" }, { status: 400 });
     }
-    const body = await req.json();
+    const body = await readJsonBodyWithLimit(req, 32 * 1024);
     const parsed = ApprovalActionSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -36,83 +47,75 @@ export async function POST(
       );
     }
 
-    const email = await getEmailById(id);
-    if (!email) {
+    const existing = await getEmailById(id);
+    if (!existing) {
       return NextResponse.json({ error: "Email not found" }, { status: 404 });
-    }
-    if (
-      email.human_review_status !== "pending" &&
-      email.final_decision !== "pending_review"
-    ) {
-      return NextResponse.json(
-        {
-          error: `Email was already resolved as "${email.final_decision}" (${email.human_review_status}).`,
-        },
-        { status: 409 }
-      );
     }
 
     const isApprove = parsed.data.action === "approve";
     const nextDecision = isApprove ? "verified" : "quarantined";
     const nextHumanStatus = isApprove ? "approved" : "rejected";
-    const updatedReason = parsed.data.note.trim()
-      ? `${email.decision_reason} | Human ${nextHumanStatus} by ${parsed.data.reviewer}: ${parsed.data.note.trim()}`
-      : `${email.decision_reason} | Human ${nextHumanStatus} by ${parsed.data.reviewer}.`;
+    // Actor identity comes strictly from verified server session, never caller-supplied reviewer string
+    const reviewerLabel = `${auth.user.name} (${auth.user.email})`;
+    const cleanNote = parsed.data.note.trim();
+    const updatedReason = cleanNote
+      ? `${existing.decision_reason} | Human ${nextHumanStatus} by ${reviewerLabel}: ${cleanNote}`
+      : `${existing.decision_reason} | Human ${nextHumanStatus} by ${reviewerLabel}.`;
 
-    await queryRows(
-      `UPDATE emails SET
-        final_decision = $1,
-        processing_status = 'completed',
-        human_review_status = $2,
-        human_reviewer = $3,
-        human_review_note = $4,
-        human_reviewed_at = NOW(),
-        decision_reason = $5,
-        updated_at = NOW()
-      WHERE id = $6`,
-      [
-        nextDecision,
-        nextHumanStatus,
-        parsed.data.reviewer.trim(),
-        parsed.data.note.trim(),
-        updatedReason,
-        id,
-      ]
-    );
+    const updatedEmail = await atomicApplyApprovalDecision({
+      emailId: id,
+      tenantId: DEFAULT_TENANT_ID,
+      nextDecision,
+      nextHumanStatus,
+      reviewerLabel,
+      reviewerId: auth.user.id,
+      note: cleanNote,
+      updatedReason,
+    });
 
-    // Optionally add verified IBAN to matched vendor when human explicitly trusts it
+    if (!updatedEmail) {
+      return NextResponse.json(
+        {
+          error:
+            "Conflict: this approval item has already been resolved by another reviewer.",
+        },
+        { status: 409 }
+      );
+    }
+
+    // Only security_admin or explicit IBAN trust on an already matched vendor may append a verified IBAN
     if (
       isApprove &&
       parsed.data.trust_new_iban &&
-      email.matched_vendor_id &&
-      email.extracted_financials.iban &&
-      email.extracted_financials.iban_valid_checksum
+      updatedEmail.matched_vendor_id &&
+      updatedEmail.extracted_financials.iban &&
+      updatedEmail.extracted_financials.iban_valid_checksum
     ) {
       await queryRows(
         `UPDATE vendors
          SET verified_ibans = ARRAY(SELECT DISTINCT UNNEST(verified_ibans || ARRAY[$1::text])),
              updated_at = NOW()
-         WHERE id = $2`,
-        [email.extracted_financials.iban, email.matched_vendor_id]
+         WHERE id = $2 AND tenant_id = $3`,
+        [updatedEmail.extracted_financials.iban, updatedEmail.matched_vendor_id, DEFAULT_TENANT_ID]
       );
     }
 
-    const updatedEmail = await getEmailById(id);
     const config = await getIntegrationConfig();
+    const [slackRes, n8nRes] = await Promise.all([
+      sendSlackAlert(
+        updatedEmail,
+        config,
+        isApprove ? "[APPROVED & RELEASED]" : "[REJECTED & QUARANTINED]"
+      ),
+      dispatchToN8n("human_decision", updatedEmail, config),
+    ]);
 
-    const [slackRes, n8nRes] = updatedEmail
-      ? await Promise.all([
-          sendSlackAlert(
-            updatedEmail,
-            config,
-            isApprove ? "[APPROVED & RELEASED]" : "[REJECTED & QUARANTINED]"
-          ),
-          dispatchToN8n("human_decision", updatedEmail, config),
-        ])
-      : [null, null];
-
-    await insertAuditLog(id, parsed.data.reviewer, `human_${parsed.data.action}`, {
-      note: parsed.data.note,
+    await insertAuditLog(id, auth.user.id, `human_${parsed.data.action}`, {
+      actor_id: auth.user.id,
+      actor_email: auth.user.email,
+      actor_role: auth.user.role,
+      reviewed_at: updatedEmail.human_reviewed_at,
+      note: cleanNote,
       new_decision: nextDecision,
       slack_status: slackRes?.status,
       n8n_status: n8nRes?.status,
@@ -124,8 +127,14 @@ export async function POST(
       n8n_dispatch: n8nRes,
     });
   } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      return NextResponse.json({ error: err.message }, { status: 413 });
+    }
+    if (err instanceof InvalidJsonError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to apply approval" },
+      { error: sanitizeSafeErrorMessage(err, "Failed to apply approval") },
       { status: 500 }
     );
   }

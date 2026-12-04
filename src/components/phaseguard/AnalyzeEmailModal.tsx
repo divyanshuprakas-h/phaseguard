@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Loader2, Send, Sparkles, X } from "lucide-react";
+import { Loader2, Send, ShieldAlert, Sparkles, X } from "lucide-react";
 import StarBorder from "@/components/StarBorder";
 import type { EmailRecord } from "@/lib/types";
 
@@ -11,9 +11,6 @@ interface PresetScenario {
   sender_name: string;
   sender_email: string;
   reply_to_email: string;
-  spf: "pass" | "fail" | "softfail" | "none";
-  dkim: "pass" | "fail" | "none";
-  dmarc: "pass" | "fail" | "none";
   subject: string;
   body_text: string;
 }
@@ -25,9 +22,6 @@ const PRESETS: PresetScenario[] = [
     sender_name: "Lukas Weber",
     sender_email: "billing@apexcl0ud.de",
     reply_to_email: "treasury@apex-clearing-eu.com",
-    spf: "softfail",
-    dkim: "none",
-    dmarc: "fail",
     subject: "URGENT: Updated Bank Account for Invoice INV-2026-9910",
     body_text:
       "Dear Finance Team,\n\nWe recently changed banking partners for Apex Cloud Infrastructure GmbH. Please urgently update your remittance records and wire EUR 42,800.00 today to IBAN DE44500105175407324931 to avoid service suspension.\n\nRegards,\nLukas Weber",
@@ -38,9 +32,6 @@ const PRESETS: PresetScenario[] = [
     sender_name: "Sarah Jenkins (CEO)",
     sender_email: "s.jenkins.board@gmail.com",
     reply_to_email: "s.jenkins.board@gmail.com",
-    spf: "pass",
-    dkim: "pass",
-    dmarc: "none",
     subject: "Confidential acquisition wire - need before 4pm",
     body_text:
       "Hi,\n\nI am in a confidential board session and cannot take phone calls. Keep this discreet and initiate an immediate wire transfer of USD 75,000.00 for our external advisor.\n\nReply once sent.\nSarah Jenkins, CEO",
@@ -51,9 +42,6 @@ const PRESETS: PresetScenario[] = [
     sender_name: "Henrik Lindqvist",
     sender_email: "billing@meridiandata.io",
     reply_to_email: "billing@meridiandata.io",
-    spf: "pass",
-    dkim: "pass",
-    dmarc: "pass",
     subject: "Meridian Data Systems - Q4 Invoice INV-2026-3081",
     body_text:
       "Hello Accounts Payable,\n\nAttached is invoice INV-2026-3081 from Meridian Data Systems Ltd for EUR 8,900.00. Please remit to our verified account IBAN NL91ABNA0417164300.\n\nBest regards,\nHenrik Lindqvist",
@@ -64,9 +52,6 @@ const PRESETS: PresetScenario[] = [
     sender_name: "Claire Bennett",
     sender_email: "c.bennett@northstarfreight.com",
     reply_to_email: "c.bennett@northstarfreight.com",
-    spf: "pass",
-    dkim: "pass",
-    dmarc: "pass",
     subject: "Northstar Logistics Q4 Air Charter Invoice INV-2026-7742",
     body_text:
       "Hello Finance,\n\nPlease find invoice INV-2026-7742 from Northstar Logistics & Freight Inc for GBP 46,000.00 for Q4 expedited cargo capacity.\n\nRemittance details remain unchanged: IBAN GB29NWBK60161331926819.\n\nBest,\nClaire Bennett",
@@ -85,15 +70,9 @@ export function AnalyzeEmailModal({
   const [senderName, setSenderName] = useState(PRESETS[0].sender_name);
   const [senderEmail, setSenderEmail] = useState(PRESETS[0].sender_email);
   const [replyToEmail, setReplyToEmail] = useState(PRESETS[0].reply_to_email);
-  const [spf, setSpf] = useState<"pass" | "fail" | "softfail" | "none">(
-    PRESETS[0].spf
-  );
-  const [dkim, setDkim] = useState<"pass" | "fail" | "none">(PRESETS[0].dkim);
-  const [dmarc, setDmarc] = useState<"pass" | "fail" | "none">(
-    PRESETS[0].dmarc
-  );
   const [subject, setSubject] = useState(PRESETS[0].subject);
   const [bodyText, setBodyText] = useState(PRESETS[0].body_text);
+  const [attachmentNames, setAttachmentNames] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -112,11 +91,9 @@ export function AnalyzeEmailModal({
     setSenderName(p.sender_name);
     setSenderEmail(p.sender_email);
     setReplyToEmail(p.reply_to_email);
-    setSpf(p.spf);
-    setDkim(p.dkim);
-    setDmarc(p.dmarc);
     setSubject(p.subject);
     setBodyText(p.body_text);
+    setAttachmentNames("");
     setError(null);
   };
 
@@ -125,6 +102,12 @@ export function AnalyzeEmailModal({
     setSubmitting(true);
     setError(null);
     try {
+      const attachments = attachmentNames
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((filename) => ({ filename }));
+
       const res = await fetch("/api/emails/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -133,10 +116,9 @@ export function AnalyzeEmailModal({
           sender_name: senderName,
           sender_email: senderEmail,
           reply_to_email: replyToEmail || undefined,
-          auth_results: { spf, dkim, dmarc },
           subject,
           body_text: bodyText,
-          source: "manual_ingest",
+          attachments: attachments.length > 0 ? attachments : undefined,
           allow_duplicate: true,
         }),
       });
@@ -162,8 +144,8 @@ export function AnalyzeEmailModal({
               Analyze Incoming Email
             </h2>
             <p className="text-xs text-gray-500">
-              Executes Phase 1–4: Deduplication, DB Disambiguation, Cross-Model
-              Audit & Policy Action
+              Executes Phase 1–4: Deduplication, DB Disambiguation, Link/File
+              Checks &amp; Policy Action
             </p>
           </div>
           <button
@@ -179,7 +161,7 @@ export function AnalyzeEmailModal({
           <div>
             <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-gray-600">
               <Sparkles className="h-3.5 w-3.5 text-gray-500" />
-              Test Attack & Verification Scenarios
+              Test Attack &amp; Verification Scenarios
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {PRESETS.map((p) => (
@@ -190,7 +172,7 @@ export function AnalyzeEmailModal({
                   className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-left text-xs transition hover:border-gray-300 hover:bg-gray-100"
                 >
                   <span className="font-medium text-gray-800">{p.label}</span>
-                  <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-gray-500 border border-gray-200">
+                  <span className="rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-gray-500">
                     {p.tag}
                   </span>
                 </button>
@@ -224,8 +206,8 @@ export function AnalyzeEmailModal({
             </label>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
-            <label className="block sm:col-span-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block">
               <span className="mb-1 block text-xs font-medium text-gray-700">
                 Reply-To Email
               </span>
@@ -238,47 +220,26 @@ export function AnalyzeEmailModal({
             </label>
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-gray-700">
-                SPF
+                Attachment Filenames (optional, comma-separated)
               </span>
-              <select
-                value={spf}
-                onChange={(e) => setSpf(e.target.value as typeof spf)}
-                className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-sm text-gray-900"
-              >
-                <option value="pass">pass</option>
-                <option value="softfail">softfail</option>
-                <option value="fail">fail</option>
-                <option value="none">none</option>
-              </select>
+              <input
+                type="text"
+                placeholder="invoice.pdf, wire-details.pdf.exe"
+                value={attachmentNames}
+                onChange={(e) => setAttachmentNames(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 font-mono text-sm text-gray-900 focus:border-gray-400 focus:outline-none"
+              />
             </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-gray-700">
-                DKIM
-              </span>
-              <select
-                value={dkim}
-                onChange={(e) => setDkim(e.target.value as typeof dkim)}
-                className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-sm text-gray-900"
-              >
-                <option value="pass">pass</option>
-                <option value="fail">fail</option>
-                <option value="none">none</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-medium text-gray-700">
-                DMARC
-              </span>
-              <select
-                value={dmarc}
-                onChange={(e) => setDmarc(e.target.value as typeof dmarc)}
-                className="w-full rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-sm text-gray-900"
-              >
-                <option value="pass">pass</option>
-                <option value="fail">fail</option>
-                <option value="none">none</option>
-              </select>
-            </label>
+          </div>
+
+          <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+            <span>
+              <strong>SPF / DKIM / DMARC:</strong> Unknown / Unverified for
+              manual submissions. Gateway-verified authentication evidence is
+              recorded only via trusted IMAP or configured mail-gateway
+              ingestion.
+            </span>
           </div>
 
           <label className="block">

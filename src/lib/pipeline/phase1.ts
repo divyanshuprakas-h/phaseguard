@@ -1,9 +1,12 @@
 import { createHash } from "crypto";
+import { z } from "zod";
 import { findDuplicateEmail } from "../db";
 import { invokeSecurityModel } from "../ai/providers";
 import { extractFinancialSignalsDeterministic, validateIbanChecksum } from "../security/iban";
 import { extractDomain } from "../security/domains";
+import { redactSensitiveTextForAi } from "../security/privacy";
 import type {
+  AuthEvidenceSource,
   AuthResults,
   EmailRecord,
   ExtractedFinancials,
@@ -28,6 +31,38 @@ export interface Phase1Result {
   model_a_analysis: ModelAAnalysis;
 }
 
+const THREAT_CLASSIFICATIONS = [
+  "verified_legitimate",
+  "vendor_impersonation",
+  "ceo_impersonation",
+  "lookalike_domain",
+  "iban_fraud",
+  "fake_invoice",
+  "urgent_social_engineering",
+  "suspicious_anomaly",
+] as const;
+
+export const ModelAResponseSchema = z.object({
+  claimed_vendor: z.string().nullable().optional(),
+  claimed_executive: z.string().nullable().optional(),
+  invoice_number: z.string().nullable().optional(),
+  amount: z.number().finite().nonnegative().nullable().optional(),
+  currency: z.string().max(10).nullable().optional(),
+  due_date: z.string().nullable().optional(),
+  iban: z.string().nullable().optional(),
+  swift_bic: z.string().nullable().optional(),
+  bank_name: z.string().nullable().optional(),
+  is_bank_change_request: z.boolean().optional(),
+  urgency_tactics: z.array(z.string()).max(20).optional(),
+  requested_action: z.string().max(300).optional(),
+  intent: z.string().max(200).optional(),
+  summary: z.string().max(1000).optional(),
+  initial_risk_score: z.number().finite(),
+  initial_classification: z.enum(THREAT_CLASSIFICATIONS),
+  indicators: z.array(z.string()).max(25).optional(),
+  confidence: z.number().finite().optional(),
+});
+
 function buildContentHash(senderEmail: string, subject: string, bodyText: string): string {
   const normalized = [
     senderEmail.trim().toLowerCase(),
@@ -35,6 +70,49 @@ function buildContentHash(senderEmail: string, subject: string, bodyText: string
     bodyText.trim().toLowerCase().replace(/\s+/g, " "),
   ].join("|");
   return createHash("sha256").update(normalized).digest("hex");
+}
+
+export function normalizeAuthEvidence(input: IncomingEmailInput): AuthResults {
+  const mode: AuthEvidenceSource =
+    input.auth_evidence_mode ??
+    (input.source === "manual_ingest" || input.source === "simulator"
+      ? "unverified_manual"
+      : "not_available");
+
+  // Manual user submissions can NEVER self-assert "pass" as authoritative evidence.
+  if (mode === "unverified_manual") {
+    return {
+      spf: "unverified",
+      dkim: "unverified",
+      dmarc: "unverified",
+      verification_source: "unverified_manual",
+      trusted_gateway_host: null,
+      note: "Manual submission: SPF/DKIM/DMARC not verified by a trusted mail gateway.",
+    };
+  }
+
+  if (mode === "not_available" || !input.auth_results) {
+    return {
+      spf: "none",
+      dkim: "none",
+      dmarc: "none",
+      verification_source: "not_available",
+      trusted_gateway_host: null,
+      note: "No mail authentication evidence available.",
+    };
+  }
+
+  return {
+    spf: input.auth_results.spf ?? "none",
+    dkim: input.auth_results.dkim ?? "none",
+    dmarc: input.auth_results.dmarc ?? "none",
+    verification_source: mode,
+    trusted_gateway_host: input.auth_results.trusted_gateway_host ?? null,
+    note:
+      mode === "gateway_verified"
+        ? `Verified by trusted mail gateway (${input.auth_results.trusted_gateway_host ?? "configured gateway"}).`
+        : "Supplied by upstream scanner/relay without trusted gateway signature boundary.",
+  };
 }
 
 function heuristicModelAExtraction(
@@ -51,7 +129,6 @@ function heuristicModelAExtraction(
 } {
   const combined = `${input.subject}\n${input.body_text}`;
 
-  // Attempt to extract claimed company from signature, subject, or body
   const companyPatterns = [
     /(?:from|on behalf of|team at|regards,?\s*\n[^\n]*\n)\s*([A-Z][A-Za-z0-9&\s.-]{2,45}(?:GmbH|Inc\.?|Ltd\.?|LLP|LLC|Corp\.?|Systems|Logistics|Legal|Cloud|Partners))/i,
     /([A-Z][A-Za-z0-9&\s]{2,35}(?:GmbH|Inc\.?|Ltd\.?|LLP|LLC|Corp\.?))/,
@@ -65,7 +142,6 @@ function heuristicModelAExtraction(
     }
   }
 
-  // Attempt to extract executive reference
   const execMatch = combined.match(
     /\b(CEO|CFO|Chief Executive|Chief Financial|Sarah Jenkins|Marcus Vance|Priya Nair)\b/i
   );
@@ -145,7 +221,7 @@ function heuristicModelAExtraction(
             deterministicFin.amount
               ? ` (${deterministicFin.currency ?? ""} ${deterministicFin.amount.toLocaleString()})`
               : ""
-          }${deterministicFin.iban ? ` referencing IBAN ${deterministicFin.iban}` : ""}.`
+          }${deterministicFin.iban ? " referencing an IBAN account" : ""}.`
         : "General non-financial correspondence with no bank modification or wire transfer demand.",
       initial_risk_score: initialScore,
       initial_classification: classification,
@@ -154,6 +230,86 @@ function heuristicModelAExtraction(
           ? indicators
           : ["No overt social engineering urgency or bank-change triggers detected in text"],
       confidence: 0.78,
+    },
+  };
+}
+
+export function validateAndNormalizeModelAResponse(
+  rawData: unknown,
+  deterministicFin: ReturnType<typeof extractFinancialSignalsDeterministic>,
+  fallbackInput: IncomingEmailInput,
+  provider: string,
+  model: string
+): {
+  valid: boolean;
+  claimed_vendor: string;
+  extracted_financials: ExtractedFinancials;
+  model_a_analysis: ModelAAnalysis;
+} {
+  const parsed = ModelAResponseSchema.safeParse(rawData);
+  if (!parsed.success) {
+    const fallback = heuristicModelAExtraction(
+      fallbackInput,
+      deterministicFin,
+      "Model A output failed schema validation; fell back to deterministic extractor",
+      "Deterministic Security Engine",
+      "heuristic-extractor-v1"
+    );
+    return {
+      valid: false,
+      claimed_vendor: fallback.claimed_vendor ?? "",
+      extracted_financials: fallback.financials,
+      model_a_analysis: fallback.analysis,
+    };
+  }
+
+  const d = parsed.data;
+  // Deterministic IBAN extraction remains authoritative over redacted AI text
+  const rawIban =
+    deterministicFin.iban ??
+    (d.iban && d.iban.trim() && !d.iban.includes("•")
+      ? d.iban.replace(/[^a-zA-Z0-9]/g, "").toUpperCase()
+      : null);
+
+  const extractedFinancials: ExtractedFinancials = {
+    invoice_number: d.invoice_number ?? deterministicFin.invoice_number,
+    amount: d.amount ?? deterministicFin.amount,
+    currency: d.currency ? d.currency.toUpperCase() : deterministicFin.currency,
+    due_date: d.due_date ?? null,
+    iban: rawIban,
+    iban_valid_checksum: rawIban ? validateIbanChecksum(rawIban) : null,
+    swift_bic: d.swift_bic ? d.swift_bic.toUpperCase() : deterministicFin.swift_bic,
+    bank_name: d.bank_name ?? null,
+    is_bank_change_request: Boolean(
+      d.is_bank_change_request || deterministicFin.is_bank_change_request
+    ),
+    urgency_tactics: Array.from(
+      new Set([...(d.urgency_tactics ?? []), ...deterministicFin.urgency_tactics])
+    ),
+    requested_action: d.requested_action ?? "Review email communication",
+  };
+
+  const claimedVendor = d.claimed_vendor?.trim() ?? "";
+
+  return {
+    valid: true,
+    claimed_vendor: claimedVendor,
+    extracted_financials: extractedFinancials,
+    model_a_analysis: {
+      provider,
+      model,
+      mode: "live_llm",
+      claimed_vendor: claimedVendor || null,
+      claimed_executive: d.claimed_executive ?? null,
+      intent: d.intent ?? "unknown",
+      summary: d.summary ?? "AI Model A completed semantic extraction.",
+      initial_risk_score: Math.min(
+        100,
+        Math.max(0, Math.round(d.initial_risk_score))
+      ),
+      initial_classification: d.initial_classification,
+      indicators: d.indicators ?? [],
+      confidence: Math.min(1, Math.max(0, d.confidence ?? 0.85)),
     },
   };
 }
@@ -168,11 +324,8 @@ export async function runPhase1DeduplicationAndExtraction(
   const replyToEmail = (input.reply_to_email ?? "").trim().toLowerCase();
   const replyToDomain = replyToEmail ? extractDomain(replyToEmail) : "";
   const contentHash = buildContentHash(senderEmail, input.subject, input.body_text);
-  const messageId =
-    input.message_id?.trim() ||
-    `pg-${contentHash.slice(0, 20)}`;
+  const messageId = input.message_id?.trim() || `pg-${contentHash.slice(0, 20)}`;
 
-  // Phase 1A: Deduplication lookup
   if (!options?.allowDuplicate) {
     const existing = await findDuplicateEmail(messageId, contentHash);
     if (existing) {
@@ -194,20 +347,14 @@ export async function runPhase1DeduplicationAndExtraction(
     }
   }
 
-  const authResults: AuthResults = {
-    spf: input.auth_results?.spf ?? "none",
-    dkim: input.auth_results?.dkim ?? "none",
-    dmarc: input.auth_results?.dmarc ?? "none",
-  };
-
+  const authResults = normalizeAuthEvidence(input);
   const deterministicFin = extractFinancialSignalsDeterministic(
     input.subject,
     input.body_text
   );
 
-  // Phase 1B: AI Model A Extraction & Preliminary Threat Analysis
   const systemPrompt = `You are PhaseGuard AI Model A, an expert Business Email Compromise (BEC) entity extractor and threat analyst.
-Analyze the incoming email and return ONLY a JSON object with exact keys:
+Analyze the incoming email (with sensitive account digits redacted) and return ONLY a JSON object with exact keys:
 {
   "claimed_vendor": string | null,
   "claimed_executive": string | null,
@@ -234,9 +381,17 @@ Analyze the incoming email and return ONLY a JSON object with exact keys:
     sender_email: senderEmail,
     reply_to_email: replyToEmail || null,
     auth_results: authResults,
-    subject: input.subject,
-    body_text: input.body_text,
-    deterministic_hints: deterministicFin,
+    subject: redactSensitiveTextForAi(input.subject, 300),
+    body_text: redactSensitiveTextForAi(input.body_text, 6000),
+    deterministic_hints: {
+      invoice_number: deterministicFin.invoice_number,
+      amount: deterministicFin.amount,
+      currency: deterministicFin.currency,
+      has_iban: Boolean(deterministicFin.iban),
+      iban_valid_checksum: deterministicFin.iban_valid_checksum,
+      is_bank_change_request: deterministicFin.is_bank_change_request,
+      urgency_tactics: deterministicFin.urgency_tactics,
+    },
   });
 
   const llmRes = await invokeSecurityModel({
@@ -247,54 +402,13 @@ Analyze the incoming email and return ONLY a JSON object with exact keys:
   });
 
   if (llmRes.ok && llmRes.data) {
-    const d = llmRes.data;
-    const rawIban =
-      typeof d.iban === "string" && d.iban.trim()
-        ? d.iban.replace(/[^a-zA-Z0-9]/g, "").toUpperCase()
-        : deterministicFin.iban;
-
-    const extractedFinancials: ExtractedFinancials = {
-      invoice_number:
-        typeof d.invoice_number === "string"
-          ? d.invoice_number
-          : deterministicFin.invoice_number,
-      amount:
-        typeof d.amount === "number" ? d.amount : deterministicFin.amount,
-      currency:
-        typeof d.currency === "string"
-          ? d.currency.toUpperCase()
-          : deterministicFin.currency,
-      due_date: typeof d.due_date === "string" ? d.due_date : null,
-      iban: rawIban,
-      iban_valid_checksum: rawIban ? validateIbanChecksum(rawIban) : null,
-      swift_bic:
-        typeof d.swift_bic === "string"
-          ? d.swift_bic.toUpperCase()
-          : deterministicFin.swift_bic,
-      bank_name: typeof d.bank_name === "string" ? d.bank_name : null,
-      is_bank_change_request:
-        typeof d.is_bank_change_request === "boolean"
-          ? d.is_bank_change_request || deterministicFin.is_bank_change_request
-          : deterministicFin.is_bank_change_request,
-      urgency_tactics: Array.isArray(d.urgency_tactics)
-        ? Array.from(
-            new Set([
-              ...d.urgency_tactics.map(String),
-              ...deterministicFin.urgency_tactics,
-            ])
-          )
-        : deterministicFin.urgency_tactics,
-      requested_action:
-        typeof d.requested_action === "string"
-          ? d.requested_action
-          : "Review email communication",
-    };
-
-    const claimedVendor =
-      typeof d.claimed_vendor === "string" && d.claimed_vendor.trim()
-        ? d.claimed_vendor.trim()
-        : "";
-
+    const normalized = validateAndNormalizeModelAResponse(
+      llmRes.data,
+      deterministicFin,
+      input,
+      llmRes.provider,
+      llmRes.model
+    );
     return {
       is_duplicate: false,
       existing_email: null,
@@ -306,36 +420,12 @@ Analyze the incoming email and return ONLY a JSON object with exact keys:
       reply_to_email: replyToEmail,
       reply_to_domain: replyToDomain,
       auth_results: authResults,
-      claimed_vendor: claimedVendor,
-      extracted_financials: extractedFinancials,
-      model_a_analysis: {
-        provider: llmRes.provider,
-        model: llmRes.model,
-        mode: "live_llm",
-        claimed_vendor: claimedVendor || null,
-        claimed_executive:
-          typeof d.claimed_executive === "string" ? d.claimed_executive : null,
-        intent: typeof d.intent === "string" ? d.intent : "unknown",
-        summary:
-          typeof d.summary === "string"
-            ? d.summary
-            : "AI Model A completed semantic extraction.",
-        initial_risk_score: Math.min(
-          100,
-          Math.max(0, Number(d.initial_risk_score ?? 25))
-        ),
-        initial_classification:
-          (d.initial_classification as ThreatClassification) ??
-          "suspicious_anomaly",
-        indicators: Array.isArray(d.indicators)
-          ? d.indicators.map(String)
-          : [],
-        confidence: Math.min(1, Math.max(0, Number(d.confidence ?? 0.85))),
-      },
+      claimed_vendor: normalized.claimed_vendor,
+      extracted_financials: normalized.extracted_financials,
+      model_a_analysis: normalized.model_a_analysis,
     };
   }
 
-  // Deterministic extraction fallback when external LLM credits/keys are absent
   const fallback = heuristicModelAExtraction(
     input,
     deterministicFin,

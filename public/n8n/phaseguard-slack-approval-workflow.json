@@ -1,62 +1,37 @@
 {
-  "name": "PhaseGuard - Human Approval Callback & Slack Notification",
+  "name": "PhaseGuard — Human Approval Notification (Sign-In Required)",
   "nodes": [
     {
       "parameters": {
         "httpMethod": "POST",
-        "path": "phaseguard-human-approval",
+        "path": "phaseguard-human-approval-notify",
         "responseMode": "lastNode",
         "options": {}
       },
       "id": "webhook-approval-1",
-      "name": "Approval Action Webhook",
+      "name": "PhaseGuard Escalation Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
       "position": [240, 280]
     },
     {
       "parameters": {
-        "method": "POST",
-        "url": "={{$env.PHASEGUARD_BASE_URL || 'http://localhost:3000'}}/api/approvals/{{$json.body.email_id}}",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ action: $json.body.action, reviewer: $json.body.reviewer || 'Slack Approver', note: $json.body.note || 'Approved via n8n Slack workflow' }) }}"
-      },
-      "id": "phaseguard-apply-approval-2",
-      "name": "Apply Decision in PhaseGuard",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [520, 280]
-    },
-    {
-      "parameters": {
         "channel": "#finance-approvals",
-        "text": "=PhaseGuard Approval Recorded: *{{$json.email.subject}}* -> *{{$json.email.final_decision.toUpperCase()}}* by {{$json.email.human_reviewer}}"
+        "text": "=PhaseGuard Review Required: Case {{$json.body.email_id}} ({{$json.body.risk_level}} / {{$json.body.risk_score}}). Sign in at {{$env.PHASEGUARD_BASE_URL}}/?email={{$json.body.email_id}} with an Approver account to Approve or Reject."
       },
       "id": "slack-confirm-3",
-      "name": "Slack Decision Confirmation",
+      "name": "Slack Approval Prompt",
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.2,
-      "position": [780, 280]
+      "position": [540, 280]
     }
   ],
   "connections": {
-    "Approval Action Webhook": {
+    "PhaseGuard Escalation Webhook": {
       "main": [
         [
           {
-            "node": "Apply Decision in PhaseGuard",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Apply Decision in PhaseGuard": {
-      "main": [
-        [
-          {
-            "node": "Slack Decision Confirmation",
+            "node": "Slack Approval Prompt",
             "type": "main",
             "index": 0
           }

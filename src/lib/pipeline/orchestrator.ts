@@ -12,12 +12,11 @@ export interface PipelineExecutionResult {
 
 export async function processEmailThroughPhaseGuard(
   input: IncomingEmailInput,
-  options?: { allowDuplicate?: boolean }
+  options?: { allowDuplicate?: boolean; allowGroundTruthOverride?: boolean }
 ): Promise<PipelineExecutionResult> {
   const startedAtMs = Date.now();
   const config = await getIntegrationConfig();
 
-  // Phase 1: Deduplication & AI Model A Extraction
   const phase1 = await runPhase1DeduplicationAndExtraction(
     input,
     config.model_a,
@@ -41,10 +40,13 @@ export async function processEmailThroughPhaseGuard(
     };
   }
 
-  // Phase 2: Deterministic Entity Disambiguation
-  const phase2 = await runPhase2EntityDisambiguation(phase1);
+  const phase2 = await runPhase2EntityDisambiguation(phase1, {
+    subject: input.subject,
+    body_text: input.body_text,
+    html_body: input.html_body,
+    attachments: input.attachments,
+  });
 
-  // Phase 3: Cross-Model Reflection Loop (AI Model B)
   const modelB = await runPhase3CrossModelReflection(
     input,
     phase1,
@@ -52,18 +54,18 @@ export async function processEmailThroughPhaseGuard(
     config.model_b
   );
 
-  // Phase 4: Autonomous Policy & Action
-  const email = await runPhase4PolicyAndAction({
+  const persisted = await runPhase4PolicyAndAction({
     input,
     phase1,
     phase2,
     modelB,
     config,
     startedAtMs,
+    allowGroundTruthOverride: options?.allowGroundTruthOverride,
   });
 
   return {
-    deduplicated: false,
-    email,
+    deduplicated: persisted.deduplicatedOnInsert,
+    email: persisted.email,
   };
 }

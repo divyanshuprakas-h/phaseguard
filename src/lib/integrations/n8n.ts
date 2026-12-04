@@ -1,3 +1,7 @@
+import { validateWebhookSecretStrength } from "../security/http";
+import { maskIban } from "../security/iban";
+import { safeFetchOutbound } from "../security/network";
+import { redactIbansInMessage, sanitizeSafeErrorMessage } from "../security/privacy";
 import type { EmailRecord, IntegrationConfig } from "../types";
 
 export interface N8nDispatchResult {
@@ -22,30 +26,56 @@ export async function dispatchToN8n(
     };
   }
 
+  const secretCheck = validateWebhookSecretStrength(config.n8n_webhook_secret);
+  if (!secretCheck.valid) {
+    return {
+      attempted: false,
+      delivered: false,
+      status: "error",
+      error: secretCheck.reason ?? "Strong webhook secret required before dispatching.",
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  const basePayload: Record<string, unknown> = {
+    event,
+    timestamp: new Date().toISOString(),
+    email_id: email.id,
+    sender_domain: email.sender_domain,
+    claimed_vendor: email.claimed_vendor,
+    final_decision: email.final_decision,
+    risk_level: email.risk_level,
+    risk_score: email.risk_score,
+    threat_classification: email.threat_classification,
+    human_review_status: email.human_review_status,
+    requires_human_review: email.human_review_status === "pending",
+    iban_status: email.iban_mismatch.status,
+    masked_iban: email.extracted_financials.iban
+      ? maskIban(email.extracted_financials.iban)
+      : null,
+  };
+
+  if (config.include_raw_content_in_alerts) {
+    basePayload.sender_email = email.sender_email;
+    basePayload.subject = redactIbansInMessage(email.subject);
+    basePayload.decision_reason = redactIbansInMessage(email.decision_reason);
+    basePayload.amount = email.extracted_financials.amount;
+    basePayload.currency = email.extracted_financials.currency;
+  }
+
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-phaseguard-secret": config.n8n_webhook_secret || "",
+    const res = await safeFetchOutbound(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-phaseguard-secret": config.n8n_webhook_secret,
+        },
+        body: JSON.stringify(basePayload),
       },
-      body: JSON.stringify({
-        event,
-        timestamp: new Date().toISOString(),
-        email_id: email.id,
-        sender_email: email.sender_email,
-        sender_domain: email.sender_domain,
-        claimed_vendor: email.claimed_vendor,
-        subject: email.subject,
-        final_decision: email.final_decision,
-        risk_level: email.risk_level,
-        risk_score: email.risk_score,
-        threat_classification: email.threat_classification,
-        decision_reason: email.decision_reason,
-        human_review_status: email.human_review_status,
-        extracted_financials: email.extracted_financials,
-      }),
-    });
+      { timeoutMs: 8000 }
+    );
 
     if (!res.ok) {
       return {
@@ -68,7 +98,7 @@ export async function dispatchToN8n(
       attempted: true,
       delivered: false,
       status: "error",
-      error: err instanceof Error ? err.message : "n8n dispatch failed",
+      error: sanitizeSafeErrorMessage(err, "n8n dispatch failed"),
       timestamp: new Date().toISOString(),
     };
   }
