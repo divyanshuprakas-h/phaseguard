@@ -1,0 +1,71 @@
+{
+  "name": "PhaseGuard — Human Approval Callback & Slack Notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "phaseguard-human-approval",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-approval-1",
+      "name": "Approval Action Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 280]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.PHASEGUARD_BASE_URL || 'http://localhost:3000'}}/api/approvals/{{$json.body.email_id}}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ action: $json.body.action, reviewer: $json.body.reviewer || 'Slack Approver', note: $json.body.note || 'Approved via n8n Slack workflow' }) }}"
+      },
+      "id": "phaseguard-apply-approval-2",
+      "name": "Apply Decision in PhaseGuard",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [520, 280]
+    },
+    {
+      "parameters": {
+        "channel": "#finance-approvals",
+        "text": "=PhaseGuard Approval Recorded: *{{$json.email.subject}}* -> *{{$json.email.final_decision.toUpperCase()}}* by {{$json.email.human_reviewer}}"
+      },
+      "id": "slack-confirm-3",
+      "name": "Slack Decision Confirmation",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [780, 280]
+    }
+  ],
+  "connections": {
+    "Approval Action Webhook": {
+      "main": [
+        [
+          {
+            "node": "Apply Decision in PhaseGuard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Decision in PhaseGuard": {
+      "main": [
+        [
+          {
+            "node": "Slack Decision Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
