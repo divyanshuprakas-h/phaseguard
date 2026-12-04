@@ -40,3 +40,46 @@ test("ISO 7064 Mod-97 IBAN checksum validation", () => {
 });
 
 test("Deterministic financial and urgency extraction", () => {
+  const sig = extractFinancialSignalsDeterministic(
+    "URGENT: Updated Bank Details for Invoice INV-2026-8841",
+    "Please wire EUR 48,500.00 today to our new bank account IBAN DE44500105175407324931 (SWIFT: DEUTDEFF) to avoid account freeze."
+  );
+
+  assert.equal(sig.invoice_number, "INV-2026-8841");
+  assert.equal(sig.amount, 48500);
+  assert.equal(sig.currency, "EUR");
+  assert.equal(sig.iban, "DE44500105175407324931");
+  assert.equal(sig.iban_valid_checksum, true);
+  assert.equal(sig.swift_bic, "DEUTDEFF");
+  assert.equal(sig.is_bank_change_request, true);
+  assert.ok(sig.urgency_tactics.includes("artificial_time_pressure"));
+  assert.ok(sig.urgency_tactics.includes("coercive_consequence"));
+});
+
+test("Domain typosquat and homoglyph detection", () => {
+  assert.equal(damerauLevenshtein("apexcl0ud.de", "apexcloud.de"), 1);
+  assert.equal(normalizeConfusables("apexcl0ud.de"), "apexcloud.de");
+
+  const match = findClosestApprovedDomain("apexcl0ud.de", MOCK_VENDORS);
+  assert.equal(match.approvedDomain, "apexcloud.de");
+  assert.equal(match.homoglyphMatch, true);
+  assert.equal(match.editDistance, 1);
+
+  const fuzzy = findClosestApprovedDomain("apxcloud.de", MOCK_VENDORS);
+  assert.equal(fuzzy.approvedDomain, "apexcloud.de");
+  assert.equal(fuzzy.editDistance, 1);
+});
+
+test("Domain extraction handles RFC angle-bracket addresses", () => {
+  assert.equal(extractDomain("Lukas Weber <lukas.weber@apexcloud.de>"), "apexcloud.de");
+  assert.equal(extractDomain("BILLING@APEXCL0UD.DE "), "apexcl0ud.de");
+  assert.equal(extractDomain("invalid-address"), "");
+});
+
+test("Vendor name disambiguation similarity", () => {
+  const sim = computeNameSimilarity(
+    "Apex Cloud Infrastructure",
+    "Apex Cloud Infrastructure GmbH"
+  );
+  assert.ok(sim >= 0.9);
+});
